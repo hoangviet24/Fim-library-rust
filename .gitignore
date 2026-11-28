@@ -1,0 +1,13 @@
+# Rust / Cargo build outputs
+/target/
+
+# Release packages & staging
+/dist/
+
+# Development runtime data & logs
+/dev_data/
+*.log
+
+# Embedded local VLC runtime binaries
+/vlc/
+/VLC/

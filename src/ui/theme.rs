@@ -9,28 +9,70 @@ use egui::{
 
 use crate::ui::icons::{paint_icon_with_text, Icon};
 
-// Fluent Dark UI Color Tokens (1:1 parity with Python `styles.py`)
+// Fluent Dark UI Design Tokens (Cinematic Dark + Minimalist Desktop)
 pub const COLOR_BG_APP: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0D);
 pub const COLOR_BG_CARD: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
 pub const COLOR_BG_ELEVATED: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
-pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
-pub const COLOR_BG_INPUT: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
-pub const COLOR_BG_SELECTED_EPISODE: Color32 = Color32::from_rgb(0x22, 0x2B, 0x35);
+pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(0x26, 0x28, 0x2E);
+pub const COLOR_BG_INPUT: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1D);
+pub const COLOR_BG_SELECTED_EPISODE: Color32 = Color32::from_rgb(0x1E, 0x28, 0x33);
 
 pub const COLOR_ACCENT: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
-pub const COLOR_ACCENT_HOVER: Color32 = Color32::from_rgb(0x10, 0x84, 0xE3);
+pub const COLOR_ACCENT_HOVER: Color32 = Color32::from_rgb(0x18, 0x88, 0xE5);
 pub const COLOR_ACCENT_PRESSED: Color32 = Color32::from_rgb(0x00, 0x5A, 0x9E);
 
-pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xBB, 0xBB, 0xBB);
-pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x75, 0x75, 0x75);
+pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
+pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xB4, 0xB8, 0xC0);
+pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x78, 0x7D, 0x86);
 
 pub const COLOR_SUCCESS: Color32 = Color32::from_rgb(0x10, 0x7C, 0x41);
 pub const COLOR_DANGER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
 pub const COLOR_DANGER_HOVER: Color32 = Color32::from_rgb(0xD8, 0x3B, 0x2B);
 
+// Typography Scale
+pub const FONT_HERO_TITLE: f32 = 21.0;
+pub const FONT_SECTION: f32 = 12.5;
+pub const FONT_CARD_TITLE: f32 = 13.0;
+pub const FONT_BODY: f32 = 12.5;
+pub const FONT_META: f32 = 11.0;
+pub const FONT_BADGE: f32 = 10.5;
+
+// Spacing & Radius Tokens
+pub const SPACE_XS: f32 = 4.0;
+pub const SPACE_SM: f32 = 8.0;
+pub const SPACE_MD: f32 = 12.0;
+pub const SPACE_LG: f32 = 16.0;
+pub const SPACE_XL: f32 = 20.0;
+
+pub const RADIUS_SM: u8 = 6;
+pub const RADIUS_MD: u8 = 8;
+pub const RADIUS_LG: u8 = 10;
+pub const RADIUS_XL: u8 = 12;
+
+// Animation Timings (seconds)
+pub const ANIM_FAST: f32 = 0.14;
+pub const ANIM_NORMAL: f32 = 0.18;
+pub const ANIM_SLIDE_FADE: f32 = 0.50;
+
 pub fn border_subtle() -> Color32 {
     Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+}
+
+pub fn border_strong() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, 42)
+}
+
+pub fn border_focus() -> Color32 {
+    Color32::from_rgba_unmultiplied(0, 120, 212, 185)
+}
+
+pub fn shadow_popup() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, 155),
+    }
 }
 
 /// Configure Fluent Dark visuals and load Windows system fonts (`Segoe UI`, `Segoe UI Symbol`,

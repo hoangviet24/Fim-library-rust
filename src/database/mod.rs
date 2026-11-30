@@ -199,6 +199,15 @@ impl HistoryDatabase {
                 pos REAL NOT NULL CHECK(pos >= 0),
                 pct REAL NOT NULL CHECK(pct >= 0 AND pct <= 100),
                 updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS library_folders (
+                norm_path TEXT PRIMARY KEY,
+                folder_path TEXT NOT NULL,
+                added_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS library_hidden (
+                norm_path TEXT PRIMARY KEY,
+                hidden_at REAL NOT NULL
             );",
         )
         .map_err(|e| format!("Lỗi tạo bảng schema: {e}"))?;
@@ -500,6 +509,97 @@ impl HistoryDatabase {
         self.with_immediate_tx(|tx| {
             tx.execute(
                 "DELETE FROM watch_history WHERE norm_path = ?1;",
+                params![norm_p],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Load persisted user-selected Film Library folders ordered by oldest added first.
+    pub fn load_library_folders(&self) -> Result<Vec<PathBuf>, String> {
+        let guard = self.conn.lock().map_err(|_| "Lock poisoned".to_string())?;
+        let conn = guard
+            .as_ref()
+            .ok_or_else(|| "Database chưa sẵn sàng.".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT folder_path FROM library_folders ORDER BY added_at ASC;")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows.flatten() {
+            if !r.trim().is_empty() {
+                out.push(PathBuf::from(r));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Persist a user-authorized Film Library folder into SQLite.
+    pub fn add_library_folder(&self, folder_path: &Path) -> Result<(), String> {
+        let abs_p = lexical_clean_abspath(folder_path);
+        let norm_p = normalize_path_key(&abs_p);
+        let now = unix_now_secs();
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO library_folders(norm_path, folder_path, added_at)
+                 VALUES (?1, ?2, ?3);",
+                params![norm_p, abs_p.to_string_lossy().to_string(), now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Remove a Film Library folder from SQLite (never touches files on disk).
+    pub fn remove_library_folder(&self, folder_path: &Path) -> Result<(), String> {
+        let abs_p = lexical_clean_abspath(folder_path);
+        let norm_p = normalize_path_key(&abs_p);
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "DELETE FROM library_folders WHERE norm_path = ?1;",
+                params![norm_p],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Load normalized paths of videos the user removed from the Film Library view (file kept on disk).
+    pub fn load_hidden_library_videos(&self) -> Result<HashSet<String>, String> {
+        let guard = self.conn.lock().map_err(|_| "Lock poisoned".to_string())?;
+        let conn = guard
+            .as_ref()
+            .ok_or_else(|| "Database chưa sẵn sàng.".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT norm_path FROM library_hidden;")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// Hide a video from the Film Library list without deleting it from disk.
+    pub fn hide_library_video(&self, file_path: &Path) -> Result<(), String> {
+        let abs_p = lexical_clean_abspath(file_path);
+        let norm_p = normalize_path_key(&abs_p);
+        let now = unix_now_secs();
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO library_hidden(norm_path, hidden_at) VALUES (?1, ?2);",
+                params![norm_p, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Unhide a video (e.g., if user explicitly re-adds or opens it).
+    pub fn unhide_library_video(&self, file_path: &Path) -> Result<(), String> {
+        let abs_p = lexical_clean_abspath(file_path);
+        let norm_p = normalize_path_key(&abs_p);
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "DELETE FROM library_hidden WHERE norm_path = ?1;",
                 params![norm_p],
             )?;
             Ok(())

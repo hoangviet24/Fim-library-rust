@@ -72,6 +72,8 @@ pub struct VlcApi {
         path: *const c_char,
     ) -> *mut libvlc_media_t,
     pub media_release: unsafe extern "C" fn(p_md: *mut libvlc_media_t),
+    pub media_add_option:
+        Option<unsafe extern "C" fn(p_md: *mut libvlc_media_t, psz_options: *const c_char)>,
     pub media_get_duration: unsafe extern "C" fn(p_md: *mut libvlc_media_t) -> i64,
     pub media_parse_with_options: Option<
         unsafe extern "C" fn(
@@ -247,6 +249,7 @@ impl VlcApi {
                 release_instance: req_sym(h_vlc, b"libvlc_release\0")?,
                 media_new_path: req_sym(h_vlc, b"libvlc_media_new_path\0")?,
                 media_release: req_sym(h_vlc, b"libvlc_media_release\0")?,
+                media_add_option: opt_sym(h_vlc, b"libvlc_media_add_option\0"),
                 media_get_duration: req_sym(h_vlc, b"libvlc_media_get_duration\0")?,
                 media_parse_with_options: opt_sym(h_vlc, b"libvlc_media_parse_with_options\0"),
                 media_get_parsed_status: opt_sym(h_vlc, b"libvlc_media_get_parsed_status\0"),

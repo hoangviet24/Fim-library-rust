@@ -48,6 +48,13 @@ pub enum Icon {
     InformationCircle,
     ArrowUturnLeft,
     ArrowUturnRight,
+    ArrowDownTray,
+    ChevronLeft,
+    ChevronRight,
+    Sparkles,
+    BarsArrowDown,
+    Squares2x2,
+    Bars3,
 }
 
 impl Icon {
@@ -122,6 +129,27 @@ impl Icon {
             }
             Icon::ArrowUturnRight => {
                 include_image!("../../assets/icons/heroicons/outline/arrow-uturn-right.svg")
+            }
+            Icon::ArrowDownTray => {
+                include_image!("../../assets/icons/heroicons/outline/arrow-down-tray.svg")
+            }
+            Icon::ChevronLeft => {
+                include_image!("../../assets/icons/heroicons/outline/chevron-left.svg")
+            }
+            Icon::ChevronRight => {
+                include_image!("../../assets/icons/heroicons/outline/chevron-right.svg")
+            }
+            Icon::Sparkles => {
+                include_image!("../../assets/icons/heroicons/outline/sparkles.svg")
+            }
+            Icon::BarsArrowDown => {
+                include_image!("../../assets/icons/heroicons/outline/bars-arrow-down.svg")
+            }
+            Icon::Squares2x2 => {
+                include_image!("../../assets/icons/heroicons/outline/squares-2x2.svg")
+            }
+            Icon::Bars3 => {
+                include_image!("../../assets/icons/heroicons/outline/bars-3.svg")
             }
         }
     }
@@ -249,7 +277,7 @@ pub fn icon_text_button(
             .x
             + 7.0
     };
-    let content_w = style.icon_px + text_w + 24.0;
+    let content_w = style.icon_px + text_w + 18.0;
     let size = vec2(min_size.x.max(content_w), min_size.y.max(style.icon_px + 12.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.hovered() && ui.is_enabled() {

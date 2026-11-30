@@ -1,13 +1,38 @@
 # Rust / Cargo build outputs
 /target/
+*.pdb
 
 # Release packages & staging
 /dist/
 
-# Development runtime data & logs
+# Development & portable runtime data, databases, caches, updates, logs
 /dev_data/
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.log
+*.tmp
+*.part
+*.sha256
+portable.mode
+integrity_manifest.json
 
 # Embedded local VLC runtime binaries
 /vlc/
 /VLC/
+
+# IDE, OS & agent files
+.agent/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

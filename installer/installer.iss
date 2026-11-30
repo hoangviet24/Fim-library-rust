@@ -3,7 +3,7 @@
 ; Produces: dist\FluentMediaPlayer-Setup-x64.exe
 
 #define MyAppName "Fluent Media Player"
-#define MyAppVersion "3.0.0"
+#define MyAppVersion "3.2.0"
 #define MyAppPublisher "Fluent Media Player"
 #define MyAppURL "https://github.com/hoangviet24/film-library"
 #define MyAppExeName "FluentMediaPlayer.exe"

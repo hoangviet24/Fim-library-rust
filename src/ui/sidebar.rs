@@ -193,17 +193,24 @@ pub fn render_playlist_sidebar(
 
                         if ui.is_rect_visible(rect) {
                             let painter = ui.painter();
-                            painter.rect_filled(rect, CornerRadius::same(7), bg);
+                            painter.rect_filled(rect, CornerRadius::same(8), bg);
                             painter.rect_stroke(
                                 rect,
-                                CornerRadius::same(7),
+                                CornerRadius::same(8),
                                 border,
                                 StrokeKind::Inside,
                             );
+                            if is_selected {
+                                let accent_bar = egui::Rect::from_min_max(
+                                    pos2(rect.left() + 1.0, rect.top() + 10.0),
+                                    pos2(rect.left() + 4.0, rect.bottom() - 10.0),
+                                );
+                                painter.rect_filled(accent_bar, CornerRadius::same(2), COLOR_ACCENT);
+                            }
 
                             // 16:9 Thumbnail (`116 x 65`)
                             let thumb_rect = egui::Rect::from_min_size(
-                                pos2(rect.left() + 8.0, rect.center().y - 32.5),
+                                pos2(rect.left() + 10.0, rect.center().y - 32.5),
                                 vec2(116.0, 65.0),
                             );
                             painter.rect_filled(

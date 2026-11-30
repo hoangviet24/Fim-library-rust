@@ -7,9 +7,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{
-    vec2, Align, CentralPanel, Color32, ColorImage, Context, CornerRadius, CursorIcon, IconData,
-    Key, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions, ViewportBuilder,
-    ViewportCommand,
+    vec2, Align, CentralPanel, Color32, ColorImage, Context, IconData, Key, Layout, RichText,
+    Sense, TextureHandle, TextureOptions, ViewportBuilder, ViewportCommand,
 };
 
 use crate::config::{
@@ -30,8 +29,8 @@ use crate::security::{
     ErrorCode,
 };
 use crate::thumbnail::{
-    get_cached_thumbnail, invalidate_thumbnail, relocate_thumbnail, PreviewManager,
-    ThumbnailWorker,
+    find_sidecar_poster, get_cached_thumbnail, invalidate_thumbnail, is_image_file_mostly_black,
+    relocate_thumbnail, PreviewManager, ThumbnailWorker,
 };
 use crate::ui::controls::{
     render_seek_preview_popup, ControlsAction, ControlsBarProps, ControlsBarState,
@@ -41,13 +40,17 @@ use crate::ui::floating::{
     draw_aspect_fitted_video, render_popout_placeholder, show_floating_mini_player,
 };
 use crate::ui::fullscreen::{is_hwnd_foreground, FullscreenController};
-use crate::ui::landing::{render_landing_page, LandingAction};
+use crate::ui::icons::{icon_text_button, Icon, IconButtonStyle};
+use crate::ui::landing::{
+    render_library_home, render_update_modal, LandingAction, LibraryVideoItem, LibraryViewState,
+};
 use crate::ui::overlay::{OverlayAction, OverlayController, OverlayMode};
 use crate::ui::sidebar::{render_playlist_sidebar, SidebarAction};
 use crate::ui::theme::{
     apply_win32_window_polish, border_subtle, configure_fluent_theme, extract_hwnd,
     load_viewport_icon, set_process_app_user_model_id, COLOR_BG_APP, COLOR_TEXT_PRIMARY,
 };
+use crate::updater::{apply_downloaded_update, open_releases_page, UpdateManager};
 use crate::utils::normalize_path_key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,9 +217,15 @@ pub struct FluentPlayerApp {
     popout_overlay: OverlayController,
     fullscreen: FullscreenController,
     is_playlist_visible: bool,
+    playlist_width: f32,
     is_popout_open: bool,
 
     modals: ModalManager,
+    saved_folders: Vec<PathBuf>,
+    hidden_library_keys: std::collections::HashSet<String>,
+    library_items: Vec<LibraryVideoItem>,
+    library_view: LibraryViewState,
+    updater: UpdateManager,
     ipc_rx: Option<Receiver<IpcEvent>>,
     last_tick: Instant,
 }
@@ -316,11 +325,37 @@ impl FluentPlayerApp {
             popout_overlay: OverlayController::default(),
             fullscreen: FullscreenController::default(),
             is_playlist_visible: true,
+            playlist_width: 345.0,
             is_popout_open: false,
             modals,
+            saved_folders: Vec::new(),
+            hidden_library_keys: std::collections::HashSet::new(),
+            library_items: Vec::new(),
+            library_view: LibraryViewState::default(),
+            updater: UpdateManager::default(),
             ipc_rx,
             last_tick: Instant::now(),
         };
+
+        // Restore persisted Film Library folders & hidden exclusions in local offline mode
+        app.hidden_library_keys = app.history.load_hidden_library_videos();
+        let persisted = app.history.load_library_folders();
+        for dir in persisted {
+            if dir.is_dir() {
+                if let Ok(safe_dir) = validate_directory_path(&dir.to_string_lossy()) {
+                    let _ = app.file_scope.authorize_directory(&safe_dir);
+                    app.saved_folders.push(safe_dir);
+                }
+            }
+        }
+        if !app.saved_folders.is_empty() {
+            app.rescan_saved_library(&ctx);
+        }
+
+        // Non-blocking background check for newer GitHub Releases (silent if offline)
+        let ctx_upd = ctx.clone();
+        app.updater
+            .start_check(app.config.mode, Arc::new(move || ctx_upd.request_repaint()));
 
         if let Some(v_path) = startup_video {
             app.play_single_file(&ctx, &v_path);
@@ -398,14 +433,135 @@ impl FluentPlayerApp {
         }
 
         let _ = self.file_scope.authorize_directory(root_folder);
-        self.folder_label = lib.root_folder_label.clone();
-        self.playlist.set_groups(lib.groups.clone());
-        self.view = ActiveView::Player;
-        self.queue_missing_thumbnails_for_current_group(ctx);
-
-        if let Some(first) = lib.first_video() {
-            self.play_video_file(ctx, &first);
+        self.history.add_library_folder(root_folder);
+        let norm_new = normalize_path_key(root_folder);
+        if !self
+            .saved_folders
+            .iter()
+            .any(|p| normalize_path_key(p) == norm_new)
+        {
+            self.saved_folders.push(root_folder.to_path_buf());
         }
+
+        self.rescan_saved_library(ctx);
+
+        // Open Film Library view instead of auto-playing the first video
+        if self.fullscreen.is_active() {
+            self.fullscreen.exit(ctx, self.hwnd);
+        }
+        self.main_overlay.hide_immediately(false);
+        self.controls_state.close_popups();
+        self.flush_current_progress();
+        self.player.pause();
+        self.library_view.selected_group = None;
+        self.view = ActiveView::Landing;
+    }
+
+    fn remove_library_folder(&mut self, ctx: &Context, folder: &Path) {
+        let target_norm = normalize_path_key(folder);
+        self.saved_folders
+            .retain(|p| normalize_path_key(p) != target_norm);
+        self.history.remove_library_folder(folder);
+        self.library_view.selected_group = None;
+        self.rescan_saved_library(ctx);
+    }
+
+    fn rescan_saved_library(&mut self, ctx: &Context) {
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for folder in &self.saved_folders {
+            if !folder.is_dir() {
+                continue;
+            }
+            let Ok(lib) = VideoLibrary::from_directory(folder) else {
+                continue;
+            };
+            let folder_short = folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Thư viện")
+                .to_string();
+
+            for (grp, files) in lib.groups {
+                let display_grp = if grp == "Thư mục gốc" {
+                    folder_short.clone()
+                } else {
+                    grp
+                };
+                for p in files {
+                    let norm_key = normalize_path_key(&p);
+                    if self.hidden_library_keys.contains(&norm_key) || !seen.insert(norm_key.clone()) {
+                        continue;
+                    }
+                    let display_name = clean_movie_title(&p);
+                    let format_label = p
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_uppercase())
+                        .unwrap_or_default();
+                    let meta = std::fs::metadata(&p).ok();
+                    let file_size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                    let modified_ts = meta
+                        .as_ref()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(0.0);
+                    let created_ts = meta
+                        .as_ref()
+                        .and_then(|m| m.created().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(modified_ts);
+                    items.push(LibraryVideoItem {
+                        path: p,
+                        norm_key,
+                        display_name,
+                        group_name: display_grp.clone(),
+                        root_folder: folder.clone(),
+                        file_size,
+                        format_label,
+                        created_ts,
+                        modified_ts,
+                        duration_ms: None,
+                        resolution: None,
+                    });
+                }
+            }
+        }
+
+        self.library_items = items;
+        self.queue_missing_thumbnails_for_paths(
+            ctx,
+            self.library_items
+                .iter()
+                .map(|it| (it.norm_key.clone(), it.path.clone()))
+                .collect(),
+        );
+    }
+
+    fn play_from_library(&mut self, ctx: &Context, video_path: &Path) {
+        let target_norm = normalize_path_key(video_path);
+        if let Some(found) = self
+            .library_items
+            .iter()
+            .find(|it| it.norm_key == target_norm)
+            .cloned()
+        {
+            if let Ok(lib) = VideoLibrary::from_directory(&found.root_folder) {
+                let _ = self.file_scope.authorize_directory(&found.root_folder);
+                self.folder_label = lib.root_folder_label;
+                self.playlist.set_groups(lib.groups);
+                self.playlist.select_episode(&found.path);
+                self.view = ActiveView::Player;
+                self.queue_missing_thumbnails_for_current_group(ctx);
+                self.play_video_file(ctx, &found.path);
+                return;
+            }
+        }
+        self.play_single_file(ctx, video_path);
     }
 
     fn play_single_file(&mut self, ctx: &Context, file_path: &Path) {
@@ -476,20 +632,43 @@ impl FluentPlayerApp {
     }
 
     fn queue_missing_thumbnails_for_current_group(&mut self, ctx: &Context) {
+        let pairs = self
+            .playlist
+            .all_episodes()
+            .into_iter()
+            .map(|ep| (ep.norm_key.clone(), ep.path.clone()))
+            .collect();
+        self.queue_missing_thumbnails_for_paths(ctx, pairs);
+    }
+
+    fn queue_missing_thumbnails_for_paths(&mut self, ctx: &Context, items: Vec<(String, PathBuf)>) {
         let mut missing = Vec::new();
-        for ep in self.playlist.all_episodes() {
-            if self.thumb_textures.contains_key(&ep.norm_key) {
+        for (norm_key, path) in items {
+            if self.thumb_textures.contains_key(&norm_key) {
                 continue;
             }
-            if let Some(cached) = get_cached_thumbnail(&ep.path, &self.config.thumb_cache_dir) {
+            if let Some(sidecar) = find_sidecar_poster(&path) {
                 if let Some(tex) =
-                    load_image_texture(ctx, &format!("thumb_{}", ep.norm_key), &cached)
+                    load_image_texture(ctx, &format!("thumb_{norm_key}"), &sidecar)
                 {
-                    self.thumb_textures.insert(ep.norm_key.clone(), tex);
+                    self.thumb_textures.insert(norm_key, tex);
                     continue;
                 }
             }
-            missing.push(ep.path.clone());
+            if let Some(cached) = get_cached_thumbnail(&path, &self.config.thumb_cache_dir) {
+                if !is_image_file_mostly_black(&cached) {
+                    if let Some(tex) =
+                        load_image_texture(ctx, &format!("thumb_{norm_key}"), &cached)
+                    {
+                        self.thumb_textures.insert(norm_key, tex);
+                        continue;
+                    }
+                } else {
+                    // Self-heal old black cached thumbnails from earlier builds
+                    invalidate_thumbnail(&path, &self.config.thumb_cache_dir);
+                }
+            }
+            missing.push(path);
         }
         if !missing.is_empty() {
             self.thumb_worker.set_tasks(missing);
@@ -623,6 +802,13 @@ impl FluentPlayerApp {
         invalidate_metadata_cache(Some(old_path));
         self.history.rename_video(old_path, &new_path);
         self.playlist.rename_video(old_path, &new_path);
+        for it in &mut self.library_items {
+            if it.norm_key == old_key {
+                it.path = new_path.clone();
+                it.norm_key = normalize_path_key(&new_path);
+                it.display_name = clean_movie_title(&new_path);
+            }
+        }
 
         if is_current {
             self.current_video_path = Some(new_path.clone());
@@ -698,6 +884,7 @@ impl FluentPlayerApp {
         invalidate_thumbnail(target_path, &self.config.thumb_cache_dir);
         self.thumb_textures.remove(&target_key);
         self.history.delete_video(target_path);
+        self.library_items.retain(|it| it.norm_key != target_key);
         let next_cand = self.playlist.remove_video(target_path);
         if is_current {
             self.handle_active_video_removed(ctx, next_cand);
@@ -802,9 +989,10 @@ impl FluentPlayerApp {
     // -------------------- KEYBOARD SHORTCUTS (4.7) --------------------
 
     fn handle_shortcuts(&mut self, ctx: &Context, window_focused: bool) {
-        if self.modals.any_open() || ctx.wants_keyboard_input() {
+        if self.modals.any_open() || self.updater.modal_open || ctx.wants_keyboard_input() {
             return;
         }
+        let in_player = self.view == ActiveView::Player || self.fullscreen.is_active();
 
         enum KeyCmd {
             TogglePlay,
@@ -865,6 +1053,9 @@ impl FluentPlayerApp {
 
         if let Some(c) = cmd {
             match c {
+                KeyCmd::OpenFolder => self.open_folder_dialog(ctx),
+                KeyCmd::OpenFile => self.open_file_dialog(ctx),
+                _ if !in_player => {}
                 KeyCmd::TogglePlay => {
                     let now_playing = self.player.toggle_play();
                     if !now_playing {
@@ -883,8 +1074,6 @@ impl FluentPlayerApp {
                 KeyCmd::TogglePlaylist => {
                     self.is_playlist_visible = !self.is_playlist_visible;
                 }
-                KeyCmd::OpenFolder => self.open_folder_dialog(ctx),
-                KeyCmd::OpenFile => self.open_file_dialog(ctx),
                 KeyCmd::Speed(d) => self.player.adjust_rate(d),
             }
         }
@@ -893,6 +1082,7 @@ impl FluentPlayerApp {
     // -------------------- BACKGROUND POLLING & PROGRESS TICK --------------------
 
     fn pump_background_events(&mut self, ctx: &Context) {
+        self.updater.poll();
         // 1. Single-Instance IPC events
         let mut incoming_ipc = Vec::new();
         if let Some(ref rx) = self.ipc_rx {
@@ -973,12 +1163,107 @@ impl FluentPlayerApp {
                         let tot_sec = total_ms as f64 / 1000.0;
                         let pct = ((cur_sec / tot_sec) * 100.0).clamp(0.0, 100.0);
                         self.history.record_tick(&cur, cur_sec, pct);
+
+                        // Enrich matching LibraryVideoItem with live duration & resolution
+                        let cur_key = normalize_path_key(&cur);
+                        if let Some(item) =
+                            self.library_items.iter_mut().find(|it| it.norm_key == cur_key)
+                        {
+                            if item.duration_ms.is_none() {
+                                item.duration_ms = Some(total_ms);
+                            }
+                            if item.resolution.is_none() {
+                                if let Some((vw, vh)) = self.player.video_dimensions() {
+                                    let q = if vh >= 2100 || vw >= 3800 {
+                                        "4K"
+                                    } else if vh >= 1400 || vw >= 2500 {
+                                        "1440p"
+                                    } else if vh >= 1000 || vw >= 1900 {
+                                        "1080p"
+                                    } else if vh >= 700 || vw >= 1200 {
+                                        "720p"
+                                    } else {
+                                        "SD"
+                                    };
+                                    item.resolution = Some(q.to_string());
+                                }
+                            }
+                        }
                     }
                 }
                 ctx.request_repaint_after(Duration::from_millis(350));
             }
         } else if self.player.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(350));
+        }
+    }
+
+    fn handle_landing_action(&mut self, ctx: &Context, act: LandingAction) {
+        match act {
+            LandingAction::OpenFolder => self.open_folder_dialog(ctx),
+            LandingAction::OpenFile => self.open_file_dialog(ctx),
+            LandingAction::RefreshLibrary => self.rescan_saved_library(ctx),
+            LandingAction::RemoveLibraryFolder(dir) => self.remove_library_folder(ctx, &dir),
+            LandingAction::PlayVideo(p) => self.play_from_library(ctx, &p),
+            LandingAction::RenameVideo(p) => self.modals.open_rename(&p),
+            LandingAction::RemoveFromLibrary(p) => {
+                let norm = normalize_path_key(&p);
+                self.hidden_library_keys.insert(norm.clone());
+                self.history.hide_library_video(&p);
+                self.library_items.retain(|it| it.norm_key != norm);
+            }
+            LandingAction::DeleteVideo(p) => self.modals.open_delete_confirm(&p, None),
+            LandingAction::OpenFileLocation(p) => {
+                if let Err(e) = open_in_explorer_safely(&p) {
+                    self.modals.open_message(
+                        "Không tìm thấy tệp",
+                        sanitize_for_log(&e.to_string()),
+                    );
+                }
+            }
+            LandingAction::ShowProperties(p) => {
+                self.modals.properties = Some(PropertiesModal::spawn(
+                    p,
+                    self.config.vlc_dir.clone(),
+                    ctx.clone(),
+                ));
+            }
+            LandingAction::OpenUpdateModal => {
+                self.updater.modal_open = true;
+                if matches!(self.updater.state, crate::updater::UpdateState::Idle) {
+                    let ctx_w = ctx.clone();
+                    self.updater.start_check(
+                        self.config.mode,
+                        Arc::new(move || ctx_w.request_repaint()),
+                    );
+                }
+            }
+            LandingAction::CheckForUpdates => {
+                let ctx_w = ctx.clone();
+                self.updater
+                    .start_check(self.config.mode, Arc::new(move || ctx_w.request_repaint()));
+            }
+            LandingAction::DownloadUpdate(rel) => {
+                let ctx_w = ctx.clone();
+                self.updater.start_download(
+                    rel,
+                    self.config.user_data_dir.clone(),
+                    Arc::new(move || ctx_w.request_repaint()),
+                );
+            }
+            LandingAction::ApplyUpdate(path) => {
+                self.flush_current_progress();
+                match apply_downloaded_update(&self.config, &path) {
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    Err(e) => {
+                        self.modals
+                            .open_message("Không thể áp dụng cập nhật", sanitize_for_log(&e));
+                    }
+                }
+            }
+            LandingAction::OpenReleasesUrl(url) => open_releases_page(&url),
         }
     }
 
@@ -1009,10 +1294,21 @@ impl FluentPlayerApp {
         };
         let bucket = PreviewManager::bucket_for_ms(hover_ms);
         let norm_key = normalize_path_key(cur_path);
+        let key = (norm_key.clone(), bucket);
 
+        // Discard texture from a different video so we never flash a stale frame
+        if self
+            .last_preview_key
+            .as_ref()
+            .is_some_and(|(k, _)| k != &norm_key)
+        {
+            self.preview_texture = None;
+            self.last_preview_key = None;
+        }
+
+        let mut exact_ready = self.last_preview_key.as_ref() == Some(&key);
         if let Some(img_arc) = self.preview_manager.get_or_request(cur_path, hover_ms) {
-            let key = (norm_key, bucket);
-            if self.last_preview_key.as_ref() != Some(&key) {
+            if !exact_ready {
                 self.last_preview_key = Some(key);
                 let cloned = (*img_arc).clone();
                 match &mut self.preview_texture {
@@ -1025,15 +1321,15 @@ impl FluentPlayerApp {
                         ));
                     }
                 }
+                exact_ready = true;
             }
         }
-        render_seek_preview_popup(
-            ctx,
-            hover_ms,
-            pos.x,
-            top_y,
-            self.preview_texture.as_ref(),
-        );
+        let tex_to_show = if exact_ready {
+            self.preview_texture.as_ref()
+        } else {
+            None
+        };
+        render_seek_preview_popup(ctx, hover_ms, pos.x, top_y, tex_to_show);
     }
 }
 
@@ -1155,21 +1451,23 @@ impl eframe::App for FluentPlayerApp {
                     CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(COLOR_BG_APP))
                         .show(ctx, |ui| {
-                            land_act = render_landing_page(
+                            land_act = render_library_home(
                                 ui,
+                                &mut self.library_view,
                                 self.logo_texture.as_ref(),
+                                &self.saved_folders,
+                                &self.library_items,
+                                &self.history,
+                                &self.thumb_textures,
                                 &recent,
+                                &self.updater,
                                 is_hovering_drop,
                                 self.config.storage_warning.as_deref(),
                             );
                         });
 
                     if let Some(act) = land_act {
-                        match act {
-                            LandingAction::OpenFolder => self.open_folder_dialog(ctx),
-                            LandingAction::OpenFile => self.open_file_dialog(ctx),
-                            LandingAction::ResumeVideo(p) => self.play_single_file(ctx, &p),
-                        }
+                        self.handle_landing_action(ctx, act);
                     }
                 }
                 ActiveView::Player => {
@@ -1188,33 +1486,71 @@ impl eframe::App for FluentPlayerApp {
                                 .inner_margin(egui::Margin::symmetric(14, 12)),
                         )
                         .show(ctx, |ui| {
-                            if self.is_playlist_visible {
-                                egui::SidePanel::right("fmp_right_playlist_panel")
-                                    .resizable(true)
-                                    .default_width(345.0)
-                                    .width_range(315.0..=420.0)
+                            // Smooth slide & fade animation for the right-side Playlist Sidebar
+                            let slide_t = ctx.animate_bool_with_time(
+                                egui::Id::new("fmp_playlist_sidebar_anim"),
+                                self.is_playlist_visible,
+                                0.22,
+                            );
+                            if slide_t > 0.005 {
+                                let ease = slide_t * slide_t * (3.0 - 2.0 * slide_t);
+                                let fully_open = self.is_playlist_visible && slide_t >= 0.995;
+                                let target_w = self.playlist_width.clamp(315.0, 420.0);
+                                let anim_w = (target_w * ease).max(1.0);
+                                let left_margin = (12.0 * ease).round() as i8;
+
+                                let mut panel = egui::SidePanel::right("fmp_right_playlist_panel")
                                     .frame(
                                         egui::Frame::NONE
                                             .fill(COLOR_BG_APP)
                                             .inner_margin(egui::Margin {
-                                                left: 12,
+                                                left: left_margin,
                                                 right: 0,
                                                 top: 0,
                                                 bottom: 0,
                                             }),
-                                    )
-                                    .show_inside(ui, |ui| {
-                                        let prev_grp = self.playlist.current_group().to_string();
-                                        sidebar_action = render_playlist_sidebar(
-                                            ui,
-                                            &mut self.playlist,
-                                            &self.history,
-                                            &self.thumb_textures,
-                                        );
-                                        if self.playlist.current_group() != prev_grp {
-                                            self.queue_missing_thumbnails_for_current_group(ctx);
-                                        }
-                                    });
+                                    );
+                                panel = if fully_open {
+                                    panel
+                                        .resizable(true)
+                                        .default_width(target_w)
+                                        .width_range(315.0..=420.0)
+                                } else {
+                                    panel.resizable(false).exact_width(anim_w)
+                                };
+
+                                let panel_resp = panel.show_inside(ui, |ui| {
+                                    let clip = ui.max_rect();
+                                    ui.set_clip_rect(clip);
+                                    if !fully_open {
+                                        ui.multiply_opacity(ease);
+                                    }
+                                    let prev_grp = self.playlist.current_group().to_string();
+                                    let mut child_ui = if fully_open {
+                                        None
+                                    } else {
+                                        Some(ui.new_child(egui::UiBuilder::new().max_rect(
+                                            egui::Rect::from_min_size(
+                                                clip.min,
+                                                vec2(target_w - 12.0, clip.height()),
+                                            ),
+                                        )))
+                                    };
+                                    let draw_ui = child_ui.as_mut().unwrap_or(ui);
+                                    sidebar_action = render_playlist_sidebar(
+                                        draw_ui,
+                                        &mut self.playlist,
+                                        &self.history,
+                                        &self.thumb_textures,
+                                    );
+                                    if self.playlist.current_group() != prev_grp {
+                                        self.queue_missing_thumbnails_for_current_group(ctx);
+                                    }
+                                });
+                                if fully_open {
+                                    self.playlist_width =
+                                        panel_resp.response.rect.width().clamp(315.0, 420.0);
+                                }
                             }
 
                             CentralPanel::default()
@@ -1222,59 +1558,63 @@ impl eframe::App for FluentPlayerApp {
                                 .show_inside(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 10.0;
 
-                                    // Top Navigation Bar (`🏠 Trang chủ`, Folder Path, `📁 Đổi thư mục`)
+                                    // Top Navigation Bar (Home, Folder Path, Switch Folder)
                                     ui.horizontal(|ui| {
-                                        let btn_home = egui::Button::new(
-                                            RichText::new("🏠 Trang chủ")
-                                                .size(12.5)
-                                                .color(COLOR_TEXT_PRIMARY),
+                                        let nav_style = IconButtonStyle::subtle(
+                                            COLOR_TEXT_PRIMARY,
+                                            border_subtle(),
+                                        );
+                                        let r_home = icon_text_button(
+                                            ui,
+                                            Icon::Home,
+                                            "Trang chủ",
+                                            vec2(104.0, 32.0),
+                                            nav_style,
                                         )
-                                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 14))
-                                        .stroke(Stroke::new(1.0_f32, border_subtle()))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .min_size(vec2(106.0, 34.0));
-                                        let r_home = ui
-                                            .add(btn_home)
-                                            .on_hover_text("Quay lại màn hình chính");
-                                        if r_home.hovered() {
-                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        }
+                                        .on_hover_text("Quay lại màn hình chính");
                                         if r_home.clicked() {
                                             nav_home = true;
                                         }
 
-                                        let switch_w = 122.0;
+                                        let switch_w = 128.0;
                                         let path_max_w =
-                                            (ui.available_width() - switch_w - 14.0).max(40.0);
-                                        ui.add_sized(
-                                            vec2(path_max_w, 22.0),
-                                            egui::Label::new(
-                                                RichText::new(&self.folder_label)
-                                                    .size(12.0)
-                                                    .color(Color32::from_rgb(0x88, 0x88, 0x88)),
-                                            )
-                                            .truncate(),
-                                        );
+                                            (ui.available_width() - switch_w - 16.0).max(40.0);
+                                        egui::Frame::NONE
+                                            .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 8))
+                                            .corner_radius(egui::CornerRadius::same(7))
+                                            .inner_margin(egui::Margin::symmetric(10, 6))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(path_max_w);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.add(Icon::Folder.image(
+                                                        14.0,
+                                                        Color32::from_rgb(0x88, 0x88, 0x88),
+                                                    ));
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&self.folder_label)
+                                                                .size(12.0)
+                                                                .color(Color32::from_rgb(
+                                                                    0xB0, 0xB0, 0xB0,
+                                                                )),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&self.folder_label);
+                                                });
+                                            });
 
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                let btn_sw = egui::Button::new(
-                                                    RichText::new("📁 Đổi thư mục")
-                                                        .size(12.5)
-                                                        .color(COLOR_TEXT_PRIMARY),
-                                                )
-                                                .fill(Color32::from_rgba_unmultiplied(
-                                                    255, 255, 255, 14,
-                                                ))
-                                                .stroke(Stroke::new(1.0_f32, border_subtle()))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .min_size(vec2(switch_w, 34.0));
-                                                let r_sw = ui.add(btn_sw);
-                                                if r_sw.hovered() {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(CursorIcon::PointingHand);
-                                                }
+                                                let r_sw = icon_text_button(
+                                                    ui,
+                                                    Icon::FolderOpen,
+                                                    "Đổi thư mục",
+                                                    vec2(switch_w, 32.0),
+                                                    nav_style,
+                                                );
                                                 if r_sw.clicked() {
                                                     nav_switch_folder = true;
                                                 }
@@ -1465,6 +1805,11 @@ impl eframe::App for FluentPlayerApp {
             }
         }
 
+        // Update Modal (GitHub Releases checker & one-click updater)
+        if let Some(upd_act) = render_update_modal(ctx, &mut self.updater) {
+            self.handle_landing_action(ctx, upd_act);
+        }
+
         // Modal Dialogs (Rename, Delete Confirmation, Warning, 4-Tab Video Properties)
         let props_thumb_key = self
             .modals
@@ -1524,6 +1869,15 @@ impl eframe::App for FluentPlayerApp {
         self.player.release_media();
         self.history.sync_all_and_close(true);
     }
+}
+
+fn clean_movie_title(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| path.file_name().and_then(|s| s.to_str()))
+        .unwrap_or("Video")
+        .to_string()
 }
 
 fn load_image_texture(ctx: &Context, name: &str, path: &Path) -> Option<TextureHandle> {

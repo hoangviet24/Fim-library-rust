@@ -8,6 +8,7 @@ use egui::{
 };
 
 use crate::player::{extract_video_metadata, VideoMetadataResult};
+use crate::ui::icons::{icon_text_button, paint_icon_with_text, Icon, IconButtonStyle};
 use crate::ui::theme::{
     border_subtle, COLOR_ACCENT, COLOR_BG_APP, COLOR_BG_CARD, COLOR_BG_ELEVATED, COLOR_BG_INPUT,
     COLOR_DANGER, COLOR_DANGER_HOVER, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
@@ -259,12 +260,21 @@ impl ModalManager {
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 9.0;
                     if let Some(ref reason) = modal.permanent_fallback_reason {
-                        ui.label(
-                            RichText::new(format!("⚠ Không thể đưa tệp vào Thùng rác ({reason})."))
-                                .size(13.0)
-                                .strong()
-                                .color(Color32::from_rgb(0xFF, 0xB8, 0x6C)),
-                        );
+                        let warn_col = Color32::from_rgb(0xFF, 0xB8, 0x6C);
+                        ui.horizontal(|ui| {
+                            ui.add(Icon::ExclamationTriangle.image(16.0, warn_col));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "Không thể đưa tệp vào Thùng rác ({reason})."
+                                    ))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(warn_col),
+                                )
+                                .wrap(),
+                            );
+                        });
                         ui.label(
                             RichText::new(format!(
                                 "Bạn có muốn XÓA VĨNH VIỄN tệp '{}' khỏi ổ đĩa không?",
@@ -275,14 +285,22 @@ impl ModalManager {
                         );
                     } else {
                         ui.label(
-                            RichText::new(format!(
-                                "Bạn có chắc chắn muốn chuyển tệp video này vào Thùng rác (Recycle Bin)?\n\n📄 {}",
-                                modal.filename
-                            ))
+                            RichText::new(
+                                "Bạn có chắc chắn muốn chuyển tệp video này vào Thùng rác (Recycle Bin)?",
+                            )
                             .size(13.0)
                             .strong()
                             .color(COLOR_TEXT_PRIMARY),
                         );
+                        ui.horizontal(|ui| {
+                            ui.add(Icon::Document.image(16.0, COLOR_TEXT_PRIMARY));
+                            ui.label(
+                                RichText::new(&modal.filename)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(COLOR_TEXT_PRIMARY),
+                            );
+                        });
                         ui.label(
                             RichText::new(format!(
                                 "Đường dẫn: {}\n\nLưu ý: Tệp sẽ được chuyển vào Windows Recycle Bin (có thể khôi phục lại). Nếu chỉ muốn bỏ video khỏi danh sách phát, hãy chọn 'Remove from Playlist'.",
@@ -448,13 +466,7 @@ impl ModalManager {
                                         Color32::WHITE,
                                     );
                                 } else {
-                                    ui.painter().text(
-                                        t_rect.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "🎬",
-                                        FontId::proportional(22.0),
-                                        COLOR_TEXT_MUTED,
-                                    );
+                                    Icon::Film.paint(ui, t_rect.center(), 24.0, COLOR_TEXT_MUTED);
                                 }
 
                                 ui.add_space(6.0);
@@ -482,29 +494,33 @@ impl ModalManager {
                                                 } else {
                                                     "Video"
                                                 };
-                                                render_badge(ui, q, true);
+                                                render_badge(ui, None, q, true);
                                                 render_badge(
                                                     ui,
-                                                    &format!("🖥 {}", md.video.resolution),
+                                                    Some(Icon::ComputerDesktop),
+                                                    &md.video.resolution,
                                                     false,
                                                 );
                                                 render_badge(
                                                     ui,
-                                                    &format!("🎞 {}", md.video.frame_rate),
+                                                    Some(Icon::Film),
+                                                    &md.video.frame_rate,
                                                     false,
                                                 );
                                                 render_badge(
                                                     ui,
-                                                    &format!("⏱ {}", md.video.duration),
+                                                    Some(Icon::Clock),
+                                                    &md.video.duration,
                                                     false,
                                                 );
                                                 render_badge(
                                                     ui,
-                                                    &format!("💾 {}", md.general.file_size_short),
+                                                    Some(Icon::CircleStack),
+                                                    &md.general.file_size_short,
                                                     false,
                                                 );
                                             } else {
-                                                render_badge(ui, "Loading...", true);
+                                                render_badge(ui, None, "Loading...", true);
                                             }
                                         });
                                     },
@@ -565,10 +581,13 @@ impl ModalManager {
                                     ui.set_width((pane_inner_w - 10.0).max(240.0));
                                     match &props.metadata {
                                     None => {
-                                        ui.label(
-                                            RichText::new("⏳ Analyzing video metadata...")
-                                                .color(COLOR_TEXT_SECONDARY),
-                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.add(Icon::ArrowPath.image(15.0, COLOR_TEXT_SECONDARY));
+                                            ui.label(
+                                                RichText::new("Analyzing video metadata...")
+                                                    .color(COLOR_TEXT_SECONDARY),
+                                            );
+                                        });
                                     }
                                     Some(md) => match props.active_tab {
                                         PropertiesTab::General => {
@@ -640,7 +659,7 @@ impl ModalManager {
                                             if md.audio_streams.is_empty() {
                                                 empty_stream_state(
                                                     ui,
-                                                    "🔇",
+                                                    Icon::SpeakerXMark,
                                                     "No Audio Streams Found (Unavailable)",
                                                     "This video file does not contain any detectable audio track.",
                                                 );
@@ -704,7 +723,7 @@ impl ModalManager {
                                             if md.subtitle_streams.is_empty() {
                                                 empty_stream_state(
                                                     ui,
-                                                    "💬",
+                                                    Icon::ChatBubble,
                                                     "No Subtitles Available",
                                                     "No embedded subtitle streams or matching external subtitle files (.srt, .ass, .vtt) were found.",
                                                 );
@@ -761,55 +780,42 @@ impl ModalManager {
                     // Footer Row
                     let esc_pressed = ui.input(|i| i.key_pressed(Key::Escape));
                     ui.horizontal(|ui| {
-                        match &props.metadata {
-                            None => {
-                                ui.label(
-                                    RichText::new("⏳ Analyzing video metadata...")
-                                        .size(11.5)
-                                        .color(COLOR_TEXT_MUTED),
-                                );
-                            }
-                            Some(md) if md.exists => {
-                                ui.label(
-                                    RichText::new(format!("✓ Metadata extracted via {}", md.engine))
-                                        .size(11.5)
-                                        .color(COLOR_TEXT_MUTED),
-                                );
-                            }
-                            Some(md) => {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "⚠ {}",
-                                        md.error.as_deref().unwrap_or("File unavailable")
-                                    ))
-                                    .size(11.5)
-                                    .color(COLOR_DANGER),
-                                );
-                            }
-                        }
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let subtle_btn = IconButtonStyle {
+                            font_px: 12.0,
+                            icon_px: 14.0,
+                            radius: 7,
+                            ..IconButtonStyle::subtle(COLOR_TEXT_PRIMARY, border_subtle())
+                        };
+                        let (copy_icon, copy_lbl) = if props.copied_feedback {
+                            (Icon::Check, "Copied!")
+                        } else {
+                            (Icon::ClipboardDocument, "Copy Path")
+                        };
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             let ok_btn = egui::Button::new(
                                 RichText::new("OK")
-                                    .size(13.0)
+                                    .size(12.5)
                                     .strong()
                                     .color(Color32::WHITE),
                             )
                             .fill(COLOR_ACCENT)
                             .corner_radius(CornerRadius::same(7))
-                            .min_size(vec2(82.0, 32.0));
+                            .min_size(vec2(68.0, 30.0));
                             if ui.add(ok_btn).clicked() || esc_pressed {
                                 keep_open = false;
                             }
 
-                            let copy_lbl = if props.copied_feedback {
-                                "✓ Copied!"
-                            } else {
-                                "📋 Copy Path"
-                            };
-                            if ui
-                                .add_sized(vec2(104.0, 32.0), egui::Button::new(copy_lbl))
-                                .clicked()
+                            if icon_text_button(
+                                ui,
+                                copy_icon,
+                                copy_lbl,
+                                vec2(96.0, 30.0),
+                                subtle_btn,
+                            )
+                            .clicked()
                             {
                                 ui.ctx().copy_text(props.file_path.to_string_lossy().into_owned());
                                 props.copied_feedback = true;
@@ -821,17 +827,67 @@ impl ModalManager {
                                 .map(|m| m.exists)
                                 .unwrap_or(props.file_path.is_file());
                             if ui
-                                .add_enabled(
-                                    can_open,
-                                    egui::Button::new("📂 Open File Location")
-                                        .min_size(vec2(142.0, 32.0)),
-                                )
+                                .add_enabled_ui(can_open, |ui| {
+                                    icon_text_button(
+                                        ui,
+                                        Icon::FolderOpen,
+                                        "Open File Location",
+                                        vec2(138.0, 30.0),
+                                        subtle_btn,
+                                    )
+                                })
+                                .inner
                                 .clicked()
                             {
                                 outcome = Some(DialogOutcome::OpenFileLocation(
                                     props.file_path.clone(),
                                 ));
                             }
+
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                match &props.metadata {
+                                    None => {
+                                        ui.add(Icon::ArrowPath.image(13.0, COLOR_TEXT_MUTED));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("Analyzing metadata...")
+                                                    .size(11.5)
+                                                    .color(COLOR_TEXT_MUTED),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    Some(md) if md.exists => {
+                                        ui.add(Icon::CheckCircle.image(13.0, COLOR_TEXT_MUTED));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("Extracted via {}", md.engine))
+                                                    .size(11.5)
+                                                    .color(COLOR_TEXT_MUTED),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    Some(md) => {
+                                        ui.add(
+                                            Icon::ExclamationTriangle.image(13.0, COLOR_DANGER),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    md.error
+                                                        .as_deref()
+                                                        .unwrap_or("File unavailable"),
+                                                )
+                                                .size(11.5)
+                                                .color(COLOR_DANGER),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                }
+                            });
                         });
                     });
                 });
@@ -881,24 +937,42 @@ pub fn compute_properties_dialog_layout(screen_size: egui::Vec2) -> (f32, f32) {
     (dialog_w, pane_h)
 }
 
-fn render_badge(ui: &mut Ui, text: &str, accent: bool) {
+fn render_badge(ui: &mut Ui, icon: Option<Icon>, text: &str, accent: bool) {
     let (bg, fg) = if accent {
         (COLOR_ACCENT, Color32::WHITE)
     } else {
         (COLOR_BG_ELEVATED, COLOR_TEXT_SECONDARY)
     };
-    Frame::NONE
-        .fill(bg)
-        .stroke(if accent {
-            Stroke::NONE
-        } else {
-            Stroke::new(1.0_f32, border_subtle())
-        })
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(fg));
-        });
+    let font = FontId::proportional(11.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), fg)
+        .size()
+        .x;
+    let icon_px = 12.0_f32;
+    let extra_w = if icon.is_some() { icon_px + 4.5 } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(text_w + extra_w + 14.0, 20.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    if !accent {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    match icon {
+        Some(ic) => paint_icon_with_text(ui, rect, ic, icon_px, text, font, fg),
+        None => {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                font,
+                fg,
+            );
+        }
+    }
 }
 
 fn tab_btn(ui: &mut Ui, current: &mut PropertiesTab, target: PropertiesTab, label: &str) {
@@ -952,11 +1026,11 @@ fn kv_row(ui: &mut Ui, key: &str, val: &str) {
     ui.end_row();
 }
 
-fn empty_stream_state(ui: &mut Ui, icon: &str, title: &str, subtitle: &str) {
+fn empty_stream_state(ui: &mut Ui, icon: Icon, title: &str, subtitle: &str) {
     ui.add_space(28.0);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(icon).size(28.0));
-        ui.add_space(4.0);
+        ui.add(icon.image(30.0, COLOR_TEXT_MUTED));
+        ui.add_space(6.0);
         ui.label(
             RichText::new(title)
                 .size(13.0)
@@ -1038,6 +1112,7 @@ mod tests {
             vec2(850.0, 550.0),  // Minimum allowed window size
         ] {
             let ctx = Context::default();
+            egui_extras::install_image_loaders(&ctx);
             let (_tx, rx) = mpsc::channel();
             let mut modals = ModalManager {
                 properties: Some(PropertiesModal {

@@ -158,6 +158,44 @@ impl HistoryService {
         out
     }
 
+    pub fn load_library_folders(&self) -> Vec<PathBuf> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.load_library_folders().ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add_library_folder(&self, folder: &Path) {
+        if let Some(ref db) = self.db {
+            let _ = db.add_library_folder(folder);
+        }
+    }
+
+    pub fn remove_library_folder(&self, folder: &Path) {
+        if let Some(ref db) = self.db {
+            let _ = db.remove_library_folder(folder);
+        }
+    }
+
+    pub fn load_hidden_library_videos(&self) -> std::collections::HashSet<String> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.load_hidden_library_videos().ok())
+            .unwrap_or_default()
+    }
+
+    pub fn hide_library_video(&self, file_path: &Path) {
+        if let Some(ref db) = self.db {
+            let _ = db.hide_library_video(file_path);
+        }
+    }
+
+    pub fn unhide_library_video(&self, file_path: &Path) {
+        if let Some(ref db) = self.db {
+            let _ = db.unhide_library_video(file_path);
+        }
+    }
+
     pub fn sync_all_and_close(&mut self, create_final_backup: bool) {
         if let Some(ref db) = self.db {
             let ordered_items: Vec<(PathBuf, f64, f64)> = self

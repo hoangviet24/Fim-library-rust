@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use egui::{
-    pos2, vec2, Align, CentralPanel, Color32, Context, CornerRadius, CursorIcon, FontId, Frame,
-    IconData, Layout, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
-    ViewportBuilder, ViewportId, WindowLevel,
+    pos2, vec2, Align, CentralPanel, Color32, Context, CornerRadius, FontId, Frame, IconData,
+    Layout, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, ViewportBuilder,
+    ViewportId, WindowLevel,
 };
 
+use crate::ui::icons::{icon_text_button, Icon, IconButtonStyle};
 use crate::ui::overlay::{OverlayAction, OverlayController, OverlayMode};
 use crate::ui::theme::{COLOR_ACCENT, COLOR_ACCENT_HOVER};
 
@@ -34,8 +35,8 @@ pub fn render_popout_placeholder(ui: &mut Ui) -> bool {
     );
     let top_pad = ((rect.height() - 170.0) * 0.5).max(12.0);
     inner_ui.add_space(top_pad);
-    inner_ui.label(RichText::new("📺").size(38.0));
-    inner_ui.add_space(6.0);
+    inner_ui.add(Icon::Tv.image(42.0, COLOR_ACCENT));
+    inner_ui.add_space(8.0);
     inner_ui.label(
         RichText::new("Video đang phát ở chế độ Mini Player (Pop-out)")
             .font(FontId::proportional(15.0))
@@ -52,29 +53,16 @@ pub fn render_popout_placeholder(ui: &mut Ui) -> bool {
     );
     inner_ui.add_space(14.0);
 
-    let btn = egui::Button::new(
-        RichText::new("⤢ Thu Hồi Video Về Đây")
-            .size(13.0)
-            .strong()
-            .color(Color32::WHITE),
-    )
-    .fill(COLOR_ACCENT)
-    .corner_radius(CornerRadius::same(6))
-    .min_size(vec2(176.0, 36.0));
-    let resp = inner_ui.add(btn);
-    if resp.hovered() {
-        inner_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        inner_ui
-            .painter()
-            .rect_filled(resp.rect, CornerRadius::same(6), COLOR_ACCENT_HOVER);
-        inner_ui.painter().text(
-            resp.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "⤢ Thu Hồi Video Về Đây",
-            FontId::proportional(13.0),
-            Color32::WHITE,
-        );
-    }
+    let resp = icon_text_button(
+        &mut inner_ui,
+        Icon::ArrowsPointingIn,
+        "Thu Hồi Video Về Đây",
+        vec2(176.0, 36.0),
+        IconButtonStyle {
+            radius: 6,
+            ..IconButtonStyle::accent(COLOR_ACCENT, COLOR_ACCENT_HOVER)
+        },
+    );
     if resp.clicked() {
         restore_clicked = true;
     }

@@ -9,4 +9,5 @@ pub mod playlist;
 pub mod security;
 pub mod thumbnail;
 pub mod ui;
+pub mod updater;
 pub mod utils;

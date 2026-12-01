@@ -666,8 +666,15 @@ pub fn render_segment_prompt(
 
     match prompt {
         SegmentPrompt::None => {}
-        SegmentPrompt::SkipOpening { target_ms } => {
-            let btn_w = 154.0_f32;
+        SegmentPrompt::SkipOpening { target_ms }
+        | SegmentPrompt::QuickSkipOpening { target_ms } => {
+            let is_quick = matches!(prompt, SegmentPrompt::QuickSkipOpening { .. });
+            let label = if is_quick {
+                "Bỏ qua +85s (S)"
+            } else {
+                "Bỏ qua Mở đầu"
+            };
+            let btn_w = if is_quick { 156.0_f32 } else { 154.0_f32 };
             let btn_h = 38.0_f32;
             let rect = Rect::from_min_size(
                 pos2(
@@ -687,6 +694,8 @@ pub fn render_segment_prompt(
             };
             let border = if resp.hovered() {
                 COLOR_ACCENT
+            } else if is_quick {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 36)
             } else {
                 Color32::from_rgba_unmultiplied(0, 120, 212, 185)
             };
@@ -702,11 +711,18 @@ pub fn render_segment_prompt(
                 rect,
                 Icon::Forward,
                 15.0,
-                "Bỏ qua Mở đầu",
+                label,
                 FontId::proportional(13.0),
                 Color32::WHITE,
             );
-            if resp.on_hover_text("Nhảy thẳng qua đoạn nhạc mở đầu").clicked() {
+            if resp
+                .on_hover_text(if is_quick {
+                    "Nhảy nhanh +85 giây qua đoạn nhạc mở đầu (Phím S)"
+                } else {
+                    "Nhảy thẳng qua đoạn nhạc mở đầu"
+                })
+                .clicked()
+            {
                 result = Some(SegmentPromptAction::SkipToMs(target_ms));
             }
         }

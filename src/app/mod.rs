@@ -1646,9 +1646,12 @@ impl FluentPlayerApp {
             return;
         }
         let next_ep = self.playlist.next_episode();
-        let prompt = self
-            .current_segments
-            .active_prompt(current_ms, total_ms, next_ep.is_some());
+        let prompt = self.current_segments.active_prompt(
+            current_ms,
+            total_ms,
+            next_ep.is_some(),
+            self.main_overlay.is_visible(),
+        );
         if prompt == SegmentPrompt::None {
             return;
         }

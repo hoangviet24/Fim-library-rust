@@ -22,14 +22,16 @@ pub struct EpisodeSegments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentPrompt {
     None,
-    /// Inside Opening — clicking seeks cleanly to `target_ms`.
+    /// Inside exact detected Opening — clicking seeks cleanly to `target_ms`.
     SkipOpening { target_ms: i64 },
+    /// Manual quick-skip `+85s` during the opening zone when no exact OP timestamps exist yet.
+    QuickSkipOpening { target_ms: i64 },
     /// Inside Ending, and a Post-Credits / Preview scene (`>= 15s`) follows `target_ms`!
     /// Primary action skips to `target_ms` (preserving post-credits); secondary jumps to Next Episode.
     SkipEndingWithPostCredits { target_ms: i64, has_next: bool },
     /// Inside Ending with no post-credits scene remaining (`< 15s` left after ED).
     NextEpisodeAtEnding,
-    /// Within the final 20 seconds of an episode (fallback when no ED timestamps are known).
+    /// Within the final 30 seconds of an episode (fallback when no ED timestamps are known).
     NextEpisodeNearEnd,
 }
 
@@ -50,24 +52,27 @@ impl EpisodeSegments {
 
     /// Determine which floating action prompt (if any) should be shown at `current_ms`.
     /// Carefully preserves post-credits / preview scenes when `total_ms - ed_end_ms >= 15_000`.
+    /// When `hud_visible` is true and no exact OP/ED timestamps exist yet, surfaces a subtle
+    /// `+85s` quick-skip pill in the opening/ending zones so series `.mp4` files always have 1-click skip.
     pub fn active_prompt(
         &self,
         current_ms: i64,
         total_ms: i64,
         has_next_episode: bool,
+        hud_visible: bool,
     ) -> SegmentPrompt {
         if total_ms <= 0 || current_ms < 0 {
             return SegmentPrompt::None;
         }
 
-        // 1. Inside Opening
+        // 1. Inside exact detected Opening (always shown automatically)
         if let (Some(op_s), Some(op_e)) = (self.op_start_ms, self.op_end_ms) {
             if op_e > op_s + 10_000 && current_ms >= op_s && current_ms < op_e - 1_500 {
                 return SegmentPrompt::SkipOpening { target_ms: op_e };
             }
         }
 
-        // 2. Inside Ending (distinguish Post-Credits vs End-of-Episode!)
+        // 2. Inside exact detected Ending (always shown automatically; preserves Post-Credits!)
         if let (Some(ed_s), Some(ed_e)) = (self.ed_start_ms, self.ed_end_ms) {
             if ed_e > ed_s + 10_000 && current_ms >= ed_s && current_ms < ed_e - 1_500 {
                 let remaining_after_ed = total_ms.saturating_sub(ed_e);
@@ -87,9 +92,27 @@ impl EpisodeSegments {
             }
         }
 
-        // 3. Final 20 seconds of episode (only if next episode exists & video > 60s)
-        if has_next_episode && total_ms > 60_000 && total_ms.saturating_sub(current_ms) <= 20_000 {
+        // 3. Final 30 seconds of episode (always shown automatically if next episode exists)
+        let rem_ms = total_ms.saturating_sub(current_ms);
+        if has_next_episode && total_ms > 60_000 && rem_ms <= 30_000 {
             return SegmentPrompt::NextEpisodeNearEnd;
+        }
+
+        // 4. Smart HUD-hover fallback for `.mp4` files without chapters / before fingerprint completes
+        if hud_visible && total_ms > 240_000 {
+            // Opening zone (first 6 minutes)
+            if self.op_start_ms.is_none() && current_ms < 360_000 {
+                return SegmentPrompt::QuickSkipOpening {
+                    target_ms: (current_ms + 85_000).min(total_ms - 5_000),
+                };
+            }
+            // Standard anime Ending zone (last 110s -> 30s)
+            if self.ed_start_ms.is_none() && rem_ms <= 110_000 && rem_ms > 30_000 {
+                return SegmentPrompt::SkipEndingWithPostCredits {
+                    target_ms: (current_ms + 85_000).min(total_ms - 5_000),
+                    has_next: has_next_episode,
+                };
+            }
         }
 
         SegmentPrompt::None
@@ -439,7 +462,7 @@ fn extract_audio_window_8khz(
         (api.media_release)(media);
 
         if (api.player_play)(player) == 0 {
-            let _ = (api.player_set_rate)(player, 4.0);
+            let _ = (api.player_set_rate)(player, 8.0);
             if start_ms > 0 {
                 // Wait briefly until decoder starts before seeking
                 let t0 = Instant::now();
@@ -454,7 +477,7 @@ fn extract_audio_window_8khz(
                     thread::sleep(Duration::from_millis(25));
                 }
             }
-            let deadline = Instant::now() + Duration::from_secs(16);
+            let deadline = Instant::now() + Duration::from_secs(45);
             while !cap.done.load(Ordering::Acquire)
                 && Instant::now() < deadline
                 && cancel_flag.load(Ordering::Acquire) == gen_id
@@ -514,9 +537,9 @@ impl SegmentAnalysisWorker {
                 if gen_bg.load(Ordering::Acquire) != req.gen_id {
                     continue;
                 }
-                // Analyze first 8 minutes for Opening (handles mid-episode cold opens!)
+                // Analyze first 5 minutes for Opening (handles mid-episode cold opens!)
                 let mut seg = EpisodeSegments::default();
-                let op_win_secs = ((req.total_ms / 1000).min(480)).max(0) as usize;
+                let op_win_secs = ((req.total_ms / 1000).min(300)).max(0) as usize;
                 if op_win_secs >= 90 {
                     if let (Some(pcm_a), Some(pcm_b)) = (
                         extract_audio_window_8khz(api, &req.episode_path, 0, op_win_secs, &gen_bg, req.gen_id),
@@ -535,9 +558,9 @@ impl SegmentAnalysisWorker {
                     continue;
                 }
 
-                // Analyze last 5 minutes for Ending (preserves post-credits scene after ED!)
+                // Analyze last 4 minutes for Ending (preserves post-credits scene after ED!)
                 if req.total_ms > 360_000 {
-                    let ed_win_secs = 300usize;
+                    let ed_win_secs = 240usize;
                     let start_ms = (req.total_ms - (ed_win_secs as i64) * 1000).max(0);
                     if let (Some(pcm_a), Some(pcm_b)) = (
                         extract_audio_window_8khz(api, &req.episode_path, start_ms, ed_win_secs, &gen_bg, req.gen_id),
@@ -627,12 +650,12 @@ mod tests {
 
         // Inside mid-episode OP -> SkipOpening
         assert_eq!(
-            seg.active_prompt(315_000, total, true),
+            seg.active_prompt(315_000, total, true, false),
             SegmentPrompt::SkipOpening { target_ms: 390_000 }
         );
         // Inside ED when 90s post-credits follows -> SkipEndingWithPostCredits (never cuts off post-credits!)
         assert_eq!(
-            seg.active_prompt(1_275_000, total, true),
+            seg.active_prompt(1_275_000, total, true, false),
             SegmentPrompt::SkipEndingWithPostCredits {
                 target_ms: 1_350_000,
                 has_next: true
@@ -640,7 +663,7 @@ mod tests {
         );
         // Inside final 15s after post-credits -> NextEpisodeNearEnd
         assert_eq!(
-            seg.active_prompt(total - 10_000, total, true),
+            seg.active_prompt(total - 10_000, total, true, false),
             SegmentPrompt::NextEpisodeNearEnd
         );
     }

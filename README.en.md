@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.3.0`
+# Fluent Media Player `v3.4.0`
 
 **A fast, local-first, minimalist Windows x64 media library & video player — built 100% in Rust.**
 
 🇻🇳 [Tiếng Việt](README.md) | 🇬🇧 **English**
 
-[![Version](https://img.shields.io/badge/Version-3.3.0-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Version-3.4.0-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/License-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@
 
 ---
 
-## Key Features (`v3.3.0`)
+## Key Features (`v3.4.0`)
 
 ### 1. Local-First Smart Film Library (100% Offline)
 - **Offline Series & Season Grouping:** Automatically parses folder hierarchies (`Show\SS1`, `Season 2`, `OVA`) and episodic filenames (`S01E05`, `EP12`, `Tập 24`, `Phần 2`) into clean **Series Cards** with an inline **Series Detail View** (season tabs + one-click Resume). Standalone movies remain individual cards, and grouping can be toggled anytime.
@@ -35,6 +35,10 @@
   - Switch embedded subtitle tracks and audio languages directly from the bottom control bar.
   - Load external subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`) via file picker or **drag-and-drop directly onto the video**.
   - Adjust **subtitle sync delay (`±100ms`)** from the popover or with `G` / `H` shortcuts.
+- **Smart Skip Opening / Ending & Post-Credits-Safe Next Episode Card:**
+  - Detects Openings (including mid-episode cold opens) and Endings 100% offline via **Container Chapters** (0ms) and **Cross-Episode Audio Fingerprinting** (immune to differing background music), cached in SQLite.
+  - Preserves **Post-Credits / Preview scenes** (`>= 15s` remaining after Ending) by showing **`Skip Ending`** (jumps to the post-credits scene) alongside **`Next Episode`**, and shows a sleek thumbnail **Next Episode Card** at the end of the episode.
+  - Press **`S`** anytime for a manual `+85s` quick skip.
 - **Chapter Markers & YouTube-Style Seekbar Preview:**
   - Reads container chapters (e.g. *Opening / Main / Ending*), draws clean chapter notches on the seekbar, and displays the **chapter title + `168×94` scene preview** on hover.
 - **Dual Fullscreen Modes:**
@@ -69,6 +73,7 @@
 | `B` | Toggle Playlist Sidebar |
 | `[` / `]` | Playback speed ±0.25x (`0.25x` – `4.0x`) |
 | `G` / `H` | Subtitle delay `-100ms` / `+100ms` |
+| `S` | Quick skip `+85s` (manual OP/ED skip) |
 | `Ctrl + O` | Add movie folder |
 | `O` | Open single video file |
 

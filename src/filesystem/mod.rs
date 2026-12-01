@@ -1,5 +1,7 @@
+pub mod housekeeper;
 pub mod watcher;
 
+pub use housekeeper::spawn_background_housekeeper;
 pub use watcher::FolderWatcher;
 
 use std::fs::{self, OpenOptions};

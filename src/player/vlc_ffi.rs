@@ -26,6 +26,12 @@ pub type libvlc_video_format_cb = unsafe extern "C" fn(
     lines: *mut c_uint,
 ) -> c_uint;
 pub type libvlc_video_cleanup_cb = unsafe extern "C" fn(opaque: *mut c_void);
+pub type libvlc_audio_play_cb =
+    unsafe extern "C" fn(data: *mut c_void, samples: *const c_void, count: c_uint, pts: i64);
+pub type libvlc_audio_pause_cb = unsafe extern "C" fn(data: *mut c_void, pts: i64);
+pub type libvlc_audio_resume_cb = unsafe extern "C" fn(data: *mut c_void, pts: i64);
+pub type libvlc_audio_flush_cb = unsafe extern "C" fn(data: *mut c_void, pts: i64);
+pub type libvlc_audio_drain_cb = unsafe extern "C" fn(data: *mut c_void);
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -138,6 +144,25 @@ pub struct VlcApi {
         Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> c_int>,
     pub audio_set_track:
         Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, i_track: c_int) -> c_int>,
+    pub audio_set_callbacks: Option<
+        unsafe extern "C" fn(
+            mp: *mut libvlc_media_player_t,
+            play: Option<libvlc_audio_play_cb>,
+            pause: Option<libvlc_audio_pause_cb>,
+            resume: Option<libvlc_audio_resume_cb>,
+            flush: Option<libvlc_audio_flush_cb>,
+            drain: Option<libvlc_audio_drain_cb>,
+            opaque: *mut c_void,
+        ),
+    >,
+    pub audio_set_format: Option<
+        unsafe extern "C" fn(
+            mp: *mut libvlc_media_player_t,
+            format: *const c_char,
+            rate: c_uint,
+            channels: c_uint,
+        ),
+    >,
 
     pub video_get_spu_description: Option<
         unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> *mut LibVlcTrackDescription,
@@ -333,6 +358,8 @@ impl VlcApi {
                 audio_get_track_description: opt_sym(h_vlc, b"libvlc_audio_get_track_description\0"),
                 audio_get_track: opt_sym(h_vlc, b"libvlc_audio_get_track\0"),
                 audio_set_track: opt_sym(h_vlc, b"libvlc_audio_set_track\0"),
+                audio_set_callbacks: opt_sym(h_vlc, b"libvlc_audio_set_callbacks\0"),
+                audio_set_format: opt_sym(h_vlc, b"libvlc_audio_set_format\0"),
                 video_get_spu_description: opt_sym(h_vlc, b"libvlc_video_get_spu_description\0"),
                 video_get_spu: opt_sym(h_vlc, b"libvlc_video_get_spu\0"),
                 video_set_spu: opt_sym(h_vlc, b"libvlc_video_set_spu\0"),

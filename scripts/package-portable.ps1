@@ -73,15 +73,26 @@ foreach ($vlcFile in @("libvlc.dll", "libvlccore.dll", "COPYING.txt", "AUTHORS.t
 }
 Copy-Item -Path (Join-Path $VlcSrc "plugins") -Destination (Join-Path $DestVlc "plugins") -Recurse -Force
 # Prune unused VLC plugin categories (Qt GUI, streaming server, visualizers, Lua, DVB/discovery)
-# while preserving 100% of codecs, demuxers, subtitles, audio/video outputs, and chapter parsers.
+# while preserving 100% of codecs, demuxers, subtitles, outputs, chapters, and the 4 tiny DLLs
+# (~230 KB total) required for 100x-speed offline OP/ED WAV audio fingerprinting.
 $PrunePluginDirs = @(
-    "gui", "access_output", "stream_out", "visualization",
-    "services_discovery", "mux", "control", "lua", "video_splitter", "keystore"
+    "gui", "visualization", "services_discovery", "control", "lua", "video_splitter", "keystore"
 )
 foreach ($pDir in $PrunePluginDirs) {
     $target = Join-Path (Join-Path $DestVlc "plugins") $pDir
     if (Test-Path $target) {
         Remove-Item -Path $target -Recurse -Force
+    }
+}
+$KeepOnly = @{
+    "stream_out"    = @("libstream_out_transcode_plugin.dll", "libstream_out_standard_plugin.dll")
+    "mux"           = @("libmux_wav_plugin.dll")
+    "access_output" = @("libaccess_output_file_plugin.dll")
+}
+foreach ($kv in $KeepOnly.GetEnumerator()) {
+    $dirPath = Join-Path (Join-Path $DestVlc "plugins") $kv.Key
+    if (Test-Path $dirPath) {
+        Get-ChildItem -Path $dirPath -File | Where-Object { $kv.Value -notcontains $_.Name } | Remove-Item -Force
     }
 }
 

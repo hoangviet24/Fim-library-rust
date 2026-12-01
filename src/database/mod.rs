@@ -212,6 +212,14 @@ impl HistoryDatabase {
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS episode_segments (
+                norm_path TEXT PRIMARY KEY,
+                op_start_ms INTEGER,
+                op_end_ms INTEGER,
+                ed_start_ms INTEGER,
+                ed_end_ms INTEGER,
+                updated_at REAL NOT NULL
             );",
         )
         .map_err(|e| format!("Lỗi tạo bảng schema: {e}"))?;
@@ -641,6 +649,76 @@ impl HistoryDatabase {
             out.insert(row.0, row.1);
         }
         Ok(out)
+    }
+
+    /// Persist detected Opening/Ending segment timestamps (in ms) for an episode.
+    pub fn save_episode_segments(
+        &self,
+        file_path: &Path,
+        op_start_ms: Option<i64>,
+        op_end_ms: Option<i64>,
+        ed_start_ms: Option<i64>,
+        ed_end_ms: Option<i64>,
+    ) -> Result<(), String> {
+        let abs_p = lexical_clean_abspath(file_path);
+        let norm_p = normalize_path_key(&abs_p);
+        let now = unix_now_secs();
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO episode_segments(norm_path, op_start_ms, op_end_ms, ed_start_ms, ed_end_ms, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
+                params![norm_p, op_start_ms, op_end_ms, ed_start_ms, ed_end_ms, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Load cached Opening/Ending timestamps `(op_start, op_end, ed_start, ed_end)` for an episode,
+    /// refreshing `updated_at` so actively rewatched episodes are never expired by retention cleanup.
+    pub fn load_episode_segments(
+        &self,
+        file_path: &Path,
+    ) -> Result<Option<(Option<i64>, Option<i64>, Option<i64>, Option<i64>)>, String> {
+        let abs_p = lexical_clean_abspath(file_path);
+        let norm_p = normalize_path_key(&abs_p);
+        let guard = self.conn.lock().map_err(|_| "Lock poisoned".to_string())?;
+        let Some(conn) = guard.as_ref() else {
+            return Ok(None);
+        };
+        let row = conn
+            .query_row(
+                "SELECT op_start_ms, op_end_ms, ed_start_ms, ed_end_ms FROM episode_segments WHERE norm_path = ?1;",
+                params![norm_p],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Lỗi đọc episode_segments: {e}"))?;
+        if row.is_some() {
+            let now = unix_now_secs();
+            let _ = conn.execute(
+                "UPDATE episode_segments SET updated_at = ?1 WHERE norm_path = ?2;",
+                params![now, norm_p],
+            );
+        }
+        Ok(row)
+    }
+
+    /// Delete stale `episode_segments` records older than `max_age_days` and checkpoint WAL.
+    pub fn prune_expired_segments(&self, max_age_days: u64) -> Result<usize, String> {
+        let cutoff = unix_now_secs() - (max_age_days as f64) * 86_400.0;
+        let removed = self.with_immediate_tx(|tx| {
+            let n = tx.execute(
+                "DELETE FROM episode_segments WHERE updated_at < ?1;",
+                params![cutoff],
+            )?;
+            Ok(n)
+        })?;
+        if let Ok(guard) = self.conn.lock() {
+            if let Some(conn) = guard.as_ref() {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        }
+        Ok(removed)
     }
 
     pub fn reconcile_missing_files(&self) -> Result<Vec<PathBuf>, String> {

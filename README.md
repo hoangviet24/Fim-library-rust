@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.3.0`
+# Fluent Media Player `v3.4.0`
 
 **Thư viện phim cục bộ & Trình phát video chuẩn Windows x64 — Viết hoàn toàn bằng Rust.**
 
 🇻🇳 **Tiếng Việt** | 🇬🇧 [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/Phiên%20bản-3.3.0-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Phiên%20bản-3.4.0-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Nền%20tảng-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/Giấy%20phép-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@
 
 ---
 
-## Tính năng nổi bật (`v3.3.0`)
+## Tính năng nổi bật (`v3.4.0`)
 
 ### 1. Thư viện phim thông minh (100% Offline)
 - **Tự động gom Bộ phim (Series / Season Grouping):** Tự nhận diện cấu trúc thư mục mùa (`Frieren\SS1`, `Season 2`, `OVA`…) và tên tập (`Tập 24`, `Phần 2 - Tập 38`, `S01E05`, `EP12`…) để gom gọn thành **Thẻ Bộ phim** kèm trang **Chi tiết bộ phim** có lọc theo mùa và nút `Tiếp tục xem`. Phim lẻ vẫn hiển thị độc lập; có thể bật/tắt nhanh chế độ `Gom theo bộ`.
@@ -35,6 +35,10 @@
   - Chuyển nhanh phụ đề nhúng (`.mkv`) và kênh âm thanh (lồng tiếng / âm thanh gốc) ngay từ thanh điều khiển.
   - Nạp tệp phụ đề ngoài (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`) qua nút `+ Tải tệp...` hoặc **kéo thả thẳng file phụ đề vào cửa sổ video**.
   - Chỉnh **độ trễ phụ đề (`±100ms`)** bằng popup hoặc phím tắt `G` / `H`.
+- **Bỏ qua Mở đầu / Kết thúc thông minh & Thẻ "Tập tiếp theo" giữ Post-Credits:**
+  - Tự nhận diện đoạn Opening (kể cả khi xuất hiện giữa tập) và Ending 100% Offline bằng 2 tầng: đọc tức thì từ **Chapter Markers** `.mkv` và **so chéo dấu vân tay âm thanh (Audio Fingerprint)** giữa các tập cùng mùa (không nhầm với nhạc nền OST), lưu cache vào SQLite.
+  - Tự phân biệt tập có **cảnh hậu truyện (Post-Credits / Preview)** sau Ending: hiện nút **`Bỏ qua Kết thúc`** để nhảy tới cảnh hậu truyện thay vì cắt ngang, và hiện thẻ **`Tập tiếp theo`** kèm ảnh thu nhỏ ở cuối phim.
+  - Phím tắt **`S`** nhảy nhanh `+85 giây` bất cứ lúc nào cho phim lẻ.
 - **Chapter Markers & Xem trước cảnh kiểu YouTube:**
   - Tự đọc mốc chương (*Opening / Nội dung / Ending*) trong `.mkv`, vẽ vạch chia trên thanh tua và hiển thị **tên chương + ảnh xem trước `168×94`** khi rê chuột lên thanh trượt.
 - **2 chế độ Toàn màn hình tách biệt:**
@@ -71,6 +75,7 @@
 | `B` | Ẩn / Hiện Danh sách tập |
 | `[` / `]` | Giảm / Tăng tốc độ phát (`0.25x` – `4.0x`) |
 | `G` / `H` | Giảm / Tăng độ trễ phụ đề (`-100ms` / `+100ms`) |
+| `S` | Nhảy nhanh `+85 giây` (bỏ qua Opening/Ending thủ công) |
 | `Ctrl + O` | Thêm thư mục phim |
 | `O` | Mở tệp video lẻ |
 

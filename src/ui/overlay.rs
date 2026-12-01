@@ -2,16 +2,24 @@ use std::time::{Duration, Instant};
 
 use egui::{
     pos2, vec2, Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Layout, Pos2,
-    Rect, RichText, Sense, Stroke, StrokeKind, Ui,
+    Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
 };
 
+use crate::player::SegmentPrompt;
 use crate::ui::icons::{paint_icon_with_text, Icon};
 use crate::ui::marquee::MarqueeState;
 use crate::ui::theme::{
     circle_accent_button, clickable_seek_slider, clickable_volume_slider, paint_vertical_gradient,
-    COLOR_ACCENT,
+    COLOR_ACCENT, WHITE_CTA_BG, WHITE_CTA_FG, WHITE_CTA_HOVER,
 };
 use crate::utils::format_time_ms;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentPromptAction {
+    SkipToMs(i64),
+    PlayNextEpisode,
+    Dismiss,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayMode {
@@ -635,4 +643,266 @@ fn dark_circle_btn(
         Color32::WHITE,
     );
     resp.clicked()
+}
+
+/// Renders a sleek, non-intrusive floating Skip Opening / Skip Ending / Post-Credits-Safe
+/// Next Episode Card in the bottom-right corner of the video stage.
+#[allow(clippy::too_many_arguments)]
+pub fn render_segment_prompt(
+    ui: &mut Ui,
+    video_rect: Rect,
+    prompt: SegmentPrompt,
+    next_ep_title: Option<&str>,
+    next_ep_thumb: Option<&TextureHandle>,
+    bottom_clearance: f32,
+) -> Option<SegmentPromptAction> {
+    if prompt == SegmentPrompt::None || video_rect.width() < 260.0 || video_rect.height() < 160.0 {
+        return None;
+    }
+
+    let mut result = None;
+    let margin_r = 22.0_f32;
+    let margin_b = bottom_clearance.max(18.0);
+
+    match prompt {
+        SegmentPrompt::None => {}
+        SegmentPrompt::SkipOpening { target_ms } => {
+            let btn_w = 154.0_f32;
+            let btn_h = 38.0_f32;
+            let rect = Rect::from_min_size(
+                pos2(
+                    video_rect.right() - margin_r - btn_w,
+                    video_rect.bottom() - margin_b - btn_h,
+                ),
+                vec2(btn_w, btn_h),
+            );
+            let resp = ui.interact(rect, ui.id().with("fmp_skip_op_btn"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let bg = if resp.hovered() {
+                COLOR_ACCENT
+            } else {
+                Color32::from_rgba_unmultiplied(16, 16, 20, 224)
+            };
+            let border = if resp.hovered() {
+                COLOR_ACCENT
+            } else {
+                Color32::from_rgba_unmultiplied(0, 120, 212, 185)
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(19), bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(19),
+                Stroke::new(0.9_f32, border),
+                StrokeKind::Inside,
+            );
+            paint_icon_with_text(
+                ui,
+                rect,
+                Icon::Forward,
+                15.0,
+                "Bỏ qua Mở đầu",
+                FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            if resp.on_hover_text("Nhảy thẳng qua đoạn nhạc mở đầu").clicked() {
+                result = Some(SegmentPromptAction::SkipToMs(target_ms));
+            }
+        }
+        SegmentPrompt::SkipEndingWithPostCredits {
+            target_ms,
+            has_next,
+        } => {
+            // Dual-button bar: Primary "Bỏ qua Kết thúc" (preserves post-credits!) + Secondary "Tập tiếp theo"
+            let skip_w = 150.0_f32;
+            let next_w = if has_next { 126.0_f32 } else { 0.0 };
+            let gap = if has_next { 8.0_f32 } else { 0.0 };
+            let btn_h = 38.0_f32;
+            let total_w = skip_w + gap + next_w;
+            let start_x = video_rect.right() - margin_r - total_w;
+            let y = video_rect.bottom() - margin_b - btn_h;
+
+            let skip_rect = Rect::from_min_size(pos2(start_x, y), vec2(skip_w, btn_h));
+            let s_resp = ui.interact(skip_rect, ui.id().with("fmp_skip_ed_btn"), Sense::click());
+            if s_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().rect_filled(
+                skip_rect,
+                CornerRadius::same(19),
+                if s_resp.hovered() {
+                    WHITE_CTA_HOVER
+                } else {
+                    WHITE_CTA_BG
+                },
+            );
+            paint_icon_with_text(
+                ui,
+                skip_rect,
+                Icon::Forward,
+                14.5,
+                "Bỏ qua Kết thúc",
+                FontId::proportional(12.5),
+                WHITE_CTA_FG,
+            );
+            if s_resp
+                .on_hover_text("Nhảy qua Ending để xem cảnh hậu truyện (Post-Credits)")
+                .clicked()
+            {
+                result = Some(SegmentPromptAction::SkipToMs(target_ms));
+            }
+
+            if has_next {
+                let next_rect =
+                    Rect::from_min_size(pos2(skip_rect.right() + gap, y), vec2(next_w, btn_h));
+                let n_resp =
+                    ui.interact(next_rect, ui.id().with("fmp_skip_ed_next_btn"), Sense::click());
+                if n_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let bg = if n_resp.hovered() {
+                    COLOR_ACCENT
+                } else {
+                    Color32::from_rgba_unmultiplied(16, 16, 20, 224)
+                };
+                ui.painter().rect_filled(next_rect, CornerRadius::same(19), bg);
+                ui.painter().rect_stroke(
+                    next_rect,
+                    CornerRadius::same(19),
+                    Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34)),
+                    StrokeKind::Inside,
+                );
+                paint_icon_with_text(
+                    ui,
+                    next_rect,
+                    Icon::Play,
+                    13.5,
+                    "Tập tiếp theo",
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+                if n_resp.clicked() {
+                    result = Some(SegmentPromptAction::PlayNextEpisode);
+                }
+            }
+        }
+        SegmentPrompt::NextEpisodeAtEnding | SegmentPrompt::NextEpisodeNearEnd => {
+            // Sleek floating Next Episode Card (`296 x 80`) with thumbnail, clean title, Play CTA & Dismiss
+            let card_w = 296.0_f32.min(video_rect.width() - 32.0);
+            let card_h = 80.0_f32;
+            let card_rect = Rect::from_min_size(
+                pos2(
+                    video_rect.right() - margin_r - card_w,
+                    video_rect.bottom() - margin_b - card_h,
+                ),
+                vec2(card_w, card_h),
+            );
+            let p = ui.painter();
+            p.rect_filled(
+                card_rect,
+                CornerRadius::same(14),
+                Color32::from_rgba_unmultiplied(16, 16, 20, 236),
+            );
+            p.rect_stroke(
+                card_rect,
+                CornerRadius::same(14),
+                Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+                StrokeKind::Inside,
+            );
+
+            // Thumbnail on left
+            let thumb_r = Rect::from_min_size(
+                pos2(card_rect.left() + 10.0, card_rect.center().y - 28.0),
+                vec2(96.0, 56.0),
+            );
+            p.rect_filled(thumb_r, CornerRadius::same(8), Color32::from_rgb(0x1E, 0x1E, 0x22));
+            if let Some(tex) = next_ep_thumb {
+                p.image(
+                    tex.id(),
+                    thumb_r,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                Icon::Film.paint(ui, thumb_r.center(), 18.0, Color32::from_rgb(0x88, 0x88, 0x90));
+            }
+
+            // Dismiss `×` top-right
+            let close_r = Rect::from_min_size(
+                pos2(card_rect.right() - 26.0, card_rect.top() + 6.0),
+                vec2(20.0, 20.0),
+            );
+            let close_resp =
+                ui.interact(close_r, ui.id().with("fmp_next_ep_dismiss"), Sense::click());
+            if close_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                p.circle_filled(
+                    close_r.center(),
+                    10.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+                );
+            }
+            Icon::XMark.paint(ui, close_r.center(), 12.0, Color32::from_rgb(0xC0, 0xC0, 0xC8));
+            if close_resp.on_hover_text("Ẩn gợi ý này").clicked() {
+                return Some(SegmentPromptAction::Dismiss);
+            }
+
+            let info_l = thumb_r.right() + 10.0;
+            let info_r = card_rect.right() - 10.0;
+            p.text(
+                pos2(info_l, card_rect.top() + 16.0),
+                Align2::LEFT_CENTER,
+                "TẬP TIẾP THEO",
+                FontId::proportional(9.5),
+                COLOR_ACCENT,
+            );
+            let ep_name = next_ep_title.unwrap_or("Tập tiếp theo");
+            let title_clip = Rect::from_min_max(
+                pos2(info_l, card_rect.top() + 23.0),
+                pos2(info_r - 16.0, card_rect.top() + 43.0),
+            );
+            p.with_clip_rect(title_clip).text(
+                pos2(info_l, card_rect.top() + 33.0),
+                Align2::LEFT_CENTER,
+                ep_name,
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+
+            // White Play Next Pill CTA
+            let play_r = Rect::from_min_size(
+                pos2(info_l, card_rect.bottom() - 32.0),
+                vec2(106.0, 24.0),
+            );
+            let play_resp =
+                ui.interact(play_r, ui.id().with("fmp_next_ep_play_btn"), Sense::click());
+            if play_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            p.rect_filled(
+                play_r,
+                CornerRadius::same(12),
+                if play_resp.hovered() {
+                    WHITE_CTA_HOVER
+                } else {
+                    WHITE_CTA_BG
+                },
+            );
+            paint_icon_with_text(
+                ui,
+                play_r,
+                Icon::Play,
+                11.5,
+                "Phát ngay",
+                FontId::proportional(11.5),
+                WHITE_CTA_FG,
+            );
+            if play_resp.clicked() {
+                result = Some(SegmentPromptAction::PlayNextEpisode);
+            }
+        }
+    }
+
+    result
 }

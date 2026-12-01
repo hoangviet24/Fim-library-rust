@@ -209,6 +209,35 @@ impl HistoryService {
         }
     }
 
+    pub fn save_episode_segments(
+        &self,
+        file_path: &Path,
+        op_start_ms: Option<i64>,
+        op_end_ms: Option<i64>,
+        ed_start_ms: Option<i64>,
+        ed_end_ms: Option<i64>,
+    ) {
+        if let Some(ref db) = self.db {
+            let _ = db.save_episode_segments(
+                file_path,
+                op_start_ms,
+                op_end_ms,
+                ed_start_ms,
+                ed_end_ms,
+            );
+        }
+    }
+
+    pub fn load_episode_segments(
+        &self,
+        file_path: &Path,
+    ) -> Option<(Option<i64>, Option<i64>, Option<i64>, Option<i64>)> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.load_episode_segments(file_path).ok())
+            .flatten()
+    }
+
     pub fn sync_all_and_close(&mut self, create_final_backup: bool) {
         if let Some(ref db) = self.db {
             let ordered_items: Vec<(PathBuf, f64, f64)> = self

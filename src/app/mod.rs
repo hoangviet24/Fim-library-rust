@@ -28,7 +28,8 @@ use crate::filesystem::{
 use crate::history::HistoryService;
 use crate::library::VideoLibrary;
 use crate::player::{
-    invalidate_metadata_cache, ChapterMarker, MediaEngine, PlayerState, TrackOption,
+    detect_segments_from_chapters, invalidate_metadata_cache, ChapterMarker, EpisodeSegments,
+    MediaEngine, PlayerState, SegmentAnalysisWorker, SegmentPrompt, TrackOption,
 };
 use crate::playlist::PlaylistManager;
 use crate::security::{
@@ -52,7 +53,9 @@ use crate::ui::icons::{icon_text_button, Icon, IconButtonStyle};
 use crate::ui::landing::{
     render_library_home, render_update_modal, LandingAction, LibraryVideoItem, LibraryViewState,
 };
-use crate::ui::overlay::{OverlayAction, OverlayController, OverlayMode};
+use crate::ui::overlay::{
+    render_segment_prompt, OverlayAction, OverlayController, OverlayMode, SegmentPromptAction,
+};
 use crate::ui::sidebar::{render_playlist_sidebar, PlaylistDensity, SidebarAction};
 use crate::ui::theme::{
     apply_win32_window_polish, border_subtle, configure_fluent_theme, extract_hwnd,
@@ -225,6 +228,10 @@ pub struct FluentPlayerApp {
     cached_sub_tracks: Vec<TrackOption>,
     cached_audio_tracks: Vec<TrackOption>,
     cached_chapters: Vec<ChapterMarker>,
+    current_segments: EpisodeSegments,
+    segment_worker: SegmentAnalysisWorker,
+    segment_analysis_queued: bool,
+    next_prompt_dismissed_for: Option<String>,
     last_track_poll: Instant,
     media_key_prev_down: [bool; 4],
 
@@ -317,6 +324,12 @@ impl FluentPlayerApp {
             modals.open_message("Cảnh báo quyền ghi dữ liệu", sanitize_for_log(warn));
         }
 
+        let ctx_seg = ctx.clone();
+        let segment_worker = SegmentAnalysisWorker::new(
+            config.vlc_dir.clone(),
+            Arc::new(move || ctx_seg.request_repaint()),
+        );
+
         let mut app = Self {
             config,
             app_icon,
@@ -345,6 +358,10 @@ impl FluentPlayerApp {
             cached_sub_tracks: Vec::new(),
             cached_audio_tracks: Vec::new(),
             cached_chapters: Vec::new(),
+            current_segments: EpisodeSegments::default(),
+            segment_worker,
+            segment_analysis_queued: false,
+            next_prompt_dismissed_for: None,
             last_track_poll: Instant::now() - Duration::from_secs(5),
             media_key_prev_down: [false; 4],
             controls_state: ControlsBarState::default(),
@@ -485,6 +502,35 @@ impl FluentPlayerApp {
         self.cached_audio_tracks = self.player.audio_tracks();
         self.cached_chapters = self.player.chapter_markers();
         self.last_track_poll = Instant::now();
+
+        let total_ms = self.player.length_ms();
+        if let Some(ref cur_path) = self.current_video_path.clone() {
+            if total_ms > 0 {
+                // Tier 1: Instant 0ms detection from container chapter markers
+                if !self.current_segments.has_any() && !self.cached_chapters.is_empty() {
+                    let ch_seg = detect_segments_from_chapters(&self.cached_chapters, total_ms);
+                    if ch_seg.has_any() {
+                        self.history.save_episode_segments(
+                            cur_path,
+                            ch_seg.op_start_ms,
+                            ch_seg.op_end_ms,
+                            ch_seg.ed_start_ms,
+                            ch_seg.ed_end_ms,
+                        );
+                        self.current_segments = ch_seg;
+                    }
+                }
+                // Tier 2: Background offline cross-episode audio fingerprinting if no chapters found
+                if !self.current_segments.has_any() && !self.segment_analysis_queued && total_ms >= 180_000 {
+                    if let Some(sibling) = self.playlist.next_episode().or_else(|| self.playlist.prev_episode()) {
+                        if sibling != *cur_path && sibling.is_file() {
+                            self.segment_analysis_queued = true;
+                            self.segment_worker.request_analysis(cur_path.clone(), sibling, total_ms);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn save_user_settings(&self) {
@@ -700,6 +746,14 @@ impl FluentPlayerApp {
         self.cached_sub_tracks.clear();
         self.cached_audio_tracks.clear();
         self.cached_chapters.clear();
+        self.segment_worker.cancel_pending();
+        self.segment_analysis_queued = false;
+        self.next_prompt_dismissed_for = None;
+        self.current_segments = self
+            .history
+            .load_episode_segments(&safe_path)
+            .map(EpisodeSegments::from_tuple)
+            .unwrap_or_default();
         self.last_track_poll = Instant::now() - Duration::from_secs(5);
         self.playlist.select_episode(&safe_path);
         self.player.play();
@@ -1168,6 +1222,8 @@ impl FluentPlayerApp {
                     cmd = Some(KeyCmd::SubDelay(-100));
                 } else if i.key_pressed(Key::H) {
                     cmd = Some(KeyCmd::SubDelay(100));
+                } else if i.key_pressed(Key::S) {
+                    cmd = Some(KeyCmd::Seek(85.0));
                 }
             }
         });
@@ -1281,6 +1337,24 @@ impl FluentPlayerApp {
             if let Some((tex, blur_tex)) = load_thumb_and_backdrop(ctx, &key, &ev.thumb_path) {
                 self.thumb_textures.insert(key.clone(), tex);
                 self.ambient_backdrop_textures.insert(key, blur_tex);
+            }
+        }
+
+        // 2b. Completed offline OP/ED audio fingerprint analysis
+        while let Some(seg_ev) = self.segment_worker.poll() {
+            self.history.save_episode_segments(
+                &seg_ev.video_path,
+                seg_ev.segments.op_start_ms,
+                seg_ev.segments.op_end_ms,
+                seg_ev.segments.ed_start_ms,
+                seg_ev.segments.ed_end_ms,
+            );
+            if self
+                .current_video_path
+                .as_ref()
+                .is_some_and(|p| normalize_path_key(p) == normalize_path_key(&seg_ev.video_path))
+            {
+                self.current_segments = seg_ev.segments;
             }
         }
 
@@ -1558,6 +1632,64 @@ impl FluentPlayerApp {
             .map(|c| c.name.as_str());
         render_seek_preview_popup(ctx, hover_ms, pos.x, top_y, tex_to_show, chapter_label);
     }
+
+    fn render_active_segment_prompt(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        video_rect: egui::Rect,
+        current_ms: i64,
+        total_ms: i64,
+        bottom_clearance: f32,
+    ) {
+        if self.modals.any_open() || self.current_video_path.is_none() {
+            return;
+        }
+        let next_ep = self.playlist.next_episode();
+        let prompt = self
+            .current_segments
+            .active_prompt(current_ms, total_ms, next_ep.is_some());
+        if prompt == SegmentPrompt::None {
+            return;
+        }
+        let cur_key = self
+            .current_video_path
+            .as_ref()
+            .map(|p| normalize_path_key(p));
+        let is_next_card = matches!(
+            prompt,
+            SegmentPrompt::NextEpisodeAtEnding | SegmentPrompt::NextEpisodeNearEnd
+        );
+        if is_next_card && self.next_prompt_dismissed_for == cur_key {
+            return;
+        }
+
+        let next_title = next_ep.as_ref().map(|p| clean_movie_title(p));
+        let next_thumb = next_ep
+            .as_ref()
+            .and_then(|p| self.thumb_textures.get(&normalize_path_key(p)));
+
+        if let Some(act) = render_segment_prompt(
+            ui,
+            video_rect,
+            prompt,
+            next_title.as_deref(),
+            next_thumb,
+            bottom_clearance,
+        ) {
+            match act {
+                SegmentPromptAction::SkipToMs(target) => {
+                    self.player.set_time_ms(target);
+                }
+                SegmentPromptAction::PlayNextEpisode => {
+                    self.play_next(ctx);
+                }
+                SegmentPromptAction::Dismiss => {
+                    self.next_prompt_dismissed_for = cur_key;
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for FluentPlayerApp {
@@ -1667,6 +1799,15 @@ impl eframe::App for FluentPlayerApp {
                     if ov_hover.is_some() {
                         pending_hover_preview = ov_hover;
                     }
+                    let fs_clearance = if self.main_overlay.is_visible() { 104.0 } else { 26.0 };
+                    self.render_active_segment_prompt(
+                        ui,
+                        ctx,
+                        full_rect,
+                        current_ms,
+                        total_ms,
+                        fs_clearance,
+                    );
                 });
         } else {
             match self.view {
@@ -2044,6 +2185,14 @@ impl eframe::App for FluentPlayerApp {
                                         );
                                         overlay_action = ov_act;
                                         let _ = allow_hover;
+                                        self.render_active_segment_prompt(
+                                            ui,
+                                            ctx,
+                                            video_rect,
+                                            current_ms,
+                                            total_ms,
+                                            18.0,
+                                        );
                                     }
 
                                     // Bottom Controls Bar
@@ -2278,6 +2427,7 @@ impl eframe::App for FluentPlayerApp {
         self.save_user_settings();
         self.flush_current_progress();
         self.folder_watcher.stop();
+        self.segment_worker.stop();
         self.preview_manager.stop();
         self.thumb_worker.stop();
         self.player.release_media();

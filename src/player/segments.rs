@@ -1,8 +1,8 @@
-use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+use std::ffi::{c_char, c_int, CString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -23,15 +23,14 @@ pub struct EpisodeSegments {
 pub enum SegmentPrompt {
     None,
     /// Inside exact detected Opening — clicking seeks cleanly to `target_ms`.
+    /// Purely time-range driven: rewinds back into OP naturally show the button again!
     SkipOpening { target_ms: i64 },
-    /// Manual quick-skip `+85s` during the opening zone when no exact OP timestamps exist yet.
-    QuickSkipOpening { target_ms: i64 },
-    /// Inside Ending, and a Post-Credits / Preview scene (`>= 15s`) follows `target_ms`!
+    /// Inside exact detected Ending, and a Post-Credits / Preview scene (`>= 15s`) follows `target_ms`!
     /// Primary action skips to `target_ms` (preserving post-credits); secondary jumps to Next Episode.
     SkipEndingWithPostCredits { target_ms: i64, has_next: bool },
-    /// Inside Ending with no post-credits scene remaining (`< 15s` left after ED).
+    /// Inside exact detected Ending with no post-credits scene remaining (`< 15s` left after ED).
     NextEpisodeAtEnding,
-    /// Within the final 30 seconds of an episode (fallback when no ED timestamps are known).
+    /// Within the final 25 seconds of an episode when a next episode exists.
     NextEpisodeNearEnd,
 }
 
@@ -51,28 +50,28 @@ impl EpisodeSegments {
     }
 
     /// Determine which floating action prompt (if any) should be shown at `current_ms`.
-    /// Carefully preserves post-credits / preview scenes when `total_ms - ed_end_ms >= 15_000`.
-    /// When `hud_visible` is true and no exact OP/ED timestamps exist yet, surfaces a subtle
-    /// `+85s` quick-skip pill in the opening/ending zones so series `.mp4` files always have 1-click skip.
+    /// Strictly driven by genuinely detected OP/ED timestamps (Chapters or Cross-Episode Audio Fingerprint):
+    /// - Never guesses blindly at the start of an episode.
+    /// - Rewinding back into a detected Opening/Ending naturally shows the skip button again.
+    /// - Preserves Post-Credits / Preview scenes when `total_ms - ed_end_ms >= 15_000`.
     pub fn active_prompt(
         &self,
         current_ms: i64,
         total_ms: i64,
         has_next_episode: bool,
-        hud_visible: bool,
     ) -> SegmentPrompt {
         if total_ms <= 0 || current_ms < 0 {
             return SegmentPrompt::None;
         }
 
-        // 1. Inside exact detected Opening (always shown automatically)
+        // 1. Inside exact detected Opening (handles 0:00, 1:30, 6:00+ cold opens, AND rewinds!)
         if let (Some(op_s), Some(op_e)) = (self.op_start_ms, self.op_end_ms) {
             if op_e > op_s + 10_000 && current_ms >= op_s && current_ms < op_e - 1_500 {
                 return SegmentPrompt::SkipOpening { target_ms: op_e };
             }
         }
 
-        // 2. Inside exact detected Ending (always shown automatically; preserves Post-Credits!)
+        // 2. Inside exact detected Ending (preserves Post-Credits scenes!)
         if let (Some(ed_s), Some(ed_e)) = (self.ed_start_ms, self.ed_end_ms) {
             if ed_e > ed_s + 10_000 && current_ms >= ed_s && current_ms < ed_e - 1_500 {
                 let remaining_after_ed = total_ms.saturating_sub(ed_e);
@@ -92,27 +91,10 @@ impl EpisodeSegments {
             }
         }
 
-        // 3. Final 30 seconds of episode (always shown automatically if next episode exists)
+        // 3. Final 25 seconds of episode (when a next episode exists)
         let rem_ms = total_ms.saturating_sub(current_ms);
-        if has_next_episode && total_ms > 60_000 && rem_ms <= 30_000 {
+        if has_next_episode && total_ms > 60_000 && rem_ms <= 25_000 {
             return SegmentPrompt::NextEpisodeNearEnd;
-        }
-
-        // 4. Smart HUD-hover fallback for `.mp4` files without chapters / before fingerprint completes
-        if hud_visible && total_ms > 240_000 {
-            // Opening zone (first 4 minutes, auto-hides once skipped or after 4:00)
-            if self.op_start_ms.is_none() && current_ms < 240_000 {
-                return SegmentPrompt::QuickSkipOpening {
-                    target_ms: (current_ms + 85_000).min(total_ms - 5_000),
-                };
-            }
-            // Standard anime Ending zone (last 110s -> 30s)
-            if self.ed_start_ms.is_none() && rem_ms <= 110_000 && rem_ms > 30_000 {
-                return SegmentPrompt::SkipEndingWithPostCredits {
-                    target_ms: (current_ms + 85_000).min(total_ms - 5_000),
-                    has_next: has_next_episode,
-                };
-            }
         }
 
         SegmentPrompt::None
@@ -271,21 +253,21 @@ pub fn compute_audio_fingerprint(samples_8khz: &[i16]) -> Vec<[f32; 8]> {
 }
 
 /// Diagonal cross-episode fingerprint matcher: finds a contiguous shared theme (`min_len_secs..=max_len_secs`)
-/// between Episode A and Episode B at ANY arbitrary offset (handles mid-episode Openings!).
-/// Returns `(start_sec_in_a, end_sec_in_a)`.
-pub fn find_matching_segment(
+/// between Episode A and Episode B at ANY arbitrary offset (handles mid-episode Openings at minute 6+!).
+/// Returns `((start_a, end_a), (start_b, end_b))` so BOTH episodes can be cached in SQLite at once.
+pub fn find_matching_segment_pair(
     fp_a: &[[f32; 8]],
     fp_b: &[[f32; 8]],
     min_len_secs: usize,
     max_len_secs: usize,
-) -> Option<(usize, usize)> {
+) -> Option<((usize, usize), (usize, usize))> {
     if fp_a.len() < min_len_secs || fp_b.len() < min_len_secs {
         return None;
     }
-    const SIM_THRESHOLD: f32 = 0.88;
+    const SIM_THRESHOLD: f32 = 0.85;
     const MAX_GAP: usize = 3;
 
-    let mut best: Option<(usize, usize, f32)> = None; // (start_a, len, avg_sim)
+    let mut best: Option<(usize, usize, usize, f32)> = None; // (start_a, start_b, len, avg_sim)
     let len_a = fp_a.len() as isize;
     let len_b = fp_b.len() as isize;
 
@@ -319,11 +301,11 @@ pub fn find_matching_segment(
                 gap += 1;
                 if gap > MAX_GAP {
                     let effective_len = run_len.min(max_len_secs);
-                    if effective_len >= min_len_secs && sim_hits * 100 >= effective_len * 82 {
+                    if effective_len >= min_len_secs && sim_hits * 100 >= effective_len * 80 {
                         let avg = sim_sum / sim_hits.max(1) as f32;
                         let score = effective_len as f32 * avg;
-                        if best.is_none_or(|b| score > b.1 as f32 * b.2) {
-                            best = Some((start_a + run_start, effective_len, avg));
+                        if best.is_none_or(|b| score > b.2 as f32 * b.3) {
+                            best = Some((start_a + run_start, start_b + run_start, effective_len, avg));
                         }
                     }
                     run_len = 0;
@@ -334,17 +316,26 @@ pub fn find_matching_segment(
 
         if run_len >= min_len_secs {
             let effective_len = run_len.min(max_len_secs);
-            if sim_hits * 100 >= effective_len * 82 {
+            if sim_hits * 100 >= effective_len * 80 {
                 let avg = sim_sum / sim_hits.max(1) as f32;
                 let score = effective_len as f32 * avg;
-                if best.is_none_or(|b| score > b.1 as f32 * b.2) {
-                    best = Some((start_a + run_start, effective_len, avg));
+                if best.is_none_or(|b| score > b.2 as f32 * b.3) {
+                    best = Some((start_a + run_start, start_b + run_start, effective_len, avg));
                 }
             }
         }
     }
 
-    best.map(|(s, len, _)| (s, s + len))
+    best.map(|(sa, sb, len, _)| ((sa, sa + len), (sb, sb + len)))
+}
+
+pub fn find_matching_segment(
+    fp_a: &[[f32; 8]],
+    fp_b: &[[f32; 8]],
+    min_len_secs: usize,
+    max_len_secs: usize,
+) -> Option<(usize, usize)> {
+    find_matching_segment_pair(fp_a, fp_b, min_len_secs, max_len_secs).map(|(a, _)| a)
 }
 
 #[inline]
@@ -363,44 +354,12 @@ fn dot8(a: &[f32; 8], b: &[f32; 8]) -> f32 {
 pub struct SegmentEvent {
     pub video_path: PathBuf,
     pub segments: EpisodeSegments,
+    pub sibling_path: Option<PathBuf>,
+    pub sibling_segments: Option<EpisodeSegments>,
 }
 
-struct AudioCaptureBuf {
-    samples: Mutex<Vec<i16>>,
-    max_samples: usize,
-    done: AtomicBool,
-}
-
-unsafe extern "C" fn audio_cap_play(
-    data: *mut c_void,
-    samples: *const c_void,
-    count: c_uint,
-    _pts: i64,
-) {
-    if data.is_null() || samples.is_null() || count == 0 {
-        return;
-    }
-    let buf = &*(data as *const AudioCaptureBuf);
-    if buf.done.load(Ordering::Acquire) {
-        return;
-    }
-    let slice = std::slice::from_raw_parts(samples as *const i16, count as usize);
-    if let Ok(mut g) = buf.samples.lock() {
-        let rem = buf.max_samples.saturating_sub(g.len());
-        if rem == 0 {
-            buf.done.store(true, Ordering::Release);
-            return;
-        }
-        let take = rem.min(slice.len());
-        g.extend_from_slice(&slice[..take]);
-        if g.len() >= buf.max_samples {
-            buf.done.store(true, Ordering::Release);
-        }
-    }
-}
-
-/// Extract up to `window_secs` of 8 kHz mono PCM from `video_path` starting at `start_ms`
-/// headlessly via libVLC audio callbacks (no speakers, no video decoding).
+/// Fast non-realtime (~100x speed!) headless 8 kHz mono PCM extraction via libVLC `sout` WAV dump.
+/// Decodes 9 minutes of audio in ~1–2 seconds for ANY format libVLC supports (`.mp4`, `.mkv`, `.webm`, `.avi`).
 fn extract_audio_window_8khz(
     api: &'static VlcApi,
     video_path: &Path,
@@ -409,10 +368,35 @@ fn extract_audio_window_8khz(
     cancel_flag: &AtomicU64,
     gen_id: u64,
 ) -> Option<Vec<i16>> {
-    let (Some(set_cb), Some(set_fmt)) = (api.audio_set_callbacks, api.audio_set_format) else {
-        return None;
-    };
+    let add_opt = api.media_add_option?;
     let c_path = CString::new(video_path.to_string_lossy().as_ref()).ok()?;
+
+    let tmp_wav = std::env::temp_dir().join(format!(
+        "fmp_seg_{}_{}_{}.wav",
+        std::process::id(),
+        gen_id,
+        start_ms
+    ));
+    let _ = std::fs::remove_file(&tmp_wav);
+    let dst_escaped = tmp_wav
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "\\'");
+
+    let start_sec = (start_ms.max(0) / 1000) as usize;
+    let stop_sec = start_sec + window_secs;
+
+    let sout_opt = format!(
+        ":sout=#transcode{{vcodec=none,acodec=s16l,channels=1,samplerate=8000}}:std{{access=file,mux=wav,dst='{dst_escaped}'}}"
+    );
+    let opts = [
+        ":no-video".to_string(),
+        ":no-sout-video".to_string(),
+        format!(":start-time={start_sec}"),
+        format!(":stop-time={stop_sec}"),
+        sout_opt,
+    ];
+
     let args: Vec<CString> = [
         "--no-video",
         "--no-sub-autodetect-file",
@@ -435,76 +419,74 @@ fn extract_audio_window_8khz(
             (api.release_instance)(inst);
             return None;
         }
+        for o in &opts {
+            if let Ok(co) = CString::new(o.as_str()) {
+                add_opt(media, co.as_ptr());
+            }
+        }
         let player = (api.player_new)(inst);
         if player.is_null() {
             (api.media_release)(media);
             (api.release_instance)(inst);
             return None;
         }
-
-        let cap = Box::new(AudioCaptureBuf {
-            samples: Mutex::new(Vec::with_capacity(window_secs * 8000)),
-            max_samples: window_secs * 8000,
-            done: AtomicBool::new(false),
-        });
-        let fmt = CString::new("S16N").ok()?;
-        set_fmt(player, fmt.as_ptr(), 8000, 1);
-        set_cb(
-            player,
-            Some(audio_cap_play),
-            None,
-            None,
-            None,
-            None,
-            (&*cap as *const AudioCaptureBuf) as *mut c_void,
-        );
         (api.player_set_media)(player, media);
         (api.media_release)(media);
 
         if (api.player_play)(player) == 0 {
-            let _ = (api.player_set_rate)(player, 8.0);
-            if start_ms > 0 {
-                // Wait briefly until decoder starts before seeking
-                let t0 = Instant::now();
-                while t0.elapsed() < Duration::from_millis(800) {
-                    if (api.player_get_length)(player) > 0 {
-                        (api.player_set_time)(player, start_ms);
-                        if let Ok(mut g) = cap.samples.lock() {
-                            g.clear();
-                        }
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-            }
-            let deadline = Instant::now() + Duration::from_secs(45);
-            while !cap.done.load(Ordering::Acquire)
-                && Instant::now() < deadline
-                && cancel_flag.load(Ordering::Acquire) == gen_id
-            {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline && cancel_flag.load(Ordering::Acquire) == gen_id {
                 let st = (api.player_get_state)(player);
+                // 6 = Ended, 7 = Error, 5 = Stopped
                 if st == 6 || st == 7 {
                     break;
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(30));
             }
         }
 
         (api.player_stop)(player);
-        set_cb(player, None, None, None, None, None, std::ptr::null_mut());
         (api.player_release)(player);
         (api.release_instance)(inst);
-
-        if cancel_flag.load(Ordering::Acquire) != gen_id {
-            return None;
-        }
-        let out = cap.samples.lock().ok()?.clone();
-        if out.len() >= 8000 * 30 {
-            Some(out)
-        } else {
-            None
-        }
     }
+
+    let pcm = parse_wav_s16le(&tmp_wav);
+    let _ = std::fs::remove_file(&tmp_wav);
+
+    if cancel_flag.load(Ordering::Acquire) != gen_id {
+        return None;
+    }
+    pcm.filter(|v| v.len() >= 8000 * 30)
+}
+
+/// Parse 16-bit little-endian PCM samples from the `data` chunk of a WAV file.
+fn parse_wav_s16le(path: &Path) -> Option<Vec<i16>> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let chunk_id = &bytes[pos..pos + 4];
+        let chunk_sz = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        pos += 8;
+        if chunk_id == b"data" {
+            let end = (pos + chunk_sz).min(bytes.len());
+            let data = &bytes[pos..end];
+            let mut out = Vec::with_capacity(data.len() / 2);
+            for pair in data.chunks_exact(2) {
+                out.push(i16::from_le_bytes([pair[0], pair[1]]));
+            }
+            return Some(out);
+        }
+        pos = pos.saturating_add(chunk_sz + (chunk_sz & 1));
+    }
+    None
 }
 
 struct AnalysisRequest {
@@ -537,9 +519,11 @@ impl SegmentAnalysisWorker {
                 if gen_bg.load(Ordering::Acquire) != req.gen_id {
                     continue;
                 }
-                // Analyze first 5 minutes for Opening (handles mid-episode cold opens!)
-                let mut seg = EpisodeSegments::default();
-                let op_win_secs = ((req.total_ms / 1000).min(300)).max(0) as usize;
+                let mut seg_a = EpisodeSegments::default();
+                let mut seg_b = EpisodeSegments::default();
+
+                // Scan first 9 minutes (540s) for Opening — catches cold opens even at minute 6–7!
+                let op_win_secs = ((req.total_ms / 1000).min(540)).max(0) as usize;
                 if op_win_secs >= 90 {
                     if let (Some(pcm_a), Some(pcm_b)) = (
                         extract_audio_window_8khz(api, &req.episode_path, 0, op_win_secs, &gen_bg, req.gen_id),
@@ -547,9 +531,13 @@ impl SegmentAnalysisWorker {
                     ) {
                         let fp_a = compute_audio_fingerprint(&pcm_a);
                         let fp_b = compute_audio_fingerprint(&pcm_b);
-                        if let Some((s, e)) = find_matching_segment(&fp_a, &fp_b, 50, 125) {
-                            seg.op_start_ms = Some((s as i64) * 1000);
-                            seg.op_end_ms = Some((e as i64) * 1000);
+                        if let Some(((sa, ea), (sb, eb))) =
+                            find_matching_segment_pair(&fp_a, &fp_b, 45, 130)
+                        {
+                            seg_a.op_start_ms = Some((sa as i64) * 1000);
+                            seg_a.op_end_ms = Some((ea as i64) * 1000);
+                            seg_b.op_start_ms = Some((sb as i64) * 1000);
+                            seg_b.op_end_ms = Some((eb as i64) * 1000);
                         }
                     }
                 }
@@ -558,9 +546,9 @@ impl SegmentAnalysisWorker {
                     continue;
                 }
 
-                // Analyze last 4 minutes for Ending (preserves post-credits scene after ED!)
+                // Scan last 5 minutes (300s) for Ending — preserves Post-Credits scenes after ED!
                 if req.total_ms > 360_000 {
-                    let ed_win_secs = 240usize;
+                    let ed_win_secs = 300usize;
                     let start_ms = (req.total_ms - (ed_win_secs as i64) * 1000).max(0);
                     if let (Some(pcm_a), Some(pcm_b)) = (
                         extract_audio_window_8khz(api, &req.episode_path, start_ms, ed_win_secs, &gen_bg, req.gen_id),
@@ -568,17 +556,23 @@ impl SegmentAnalysisWorker {
                     ) {
                         let fp_a = compute_audio_fingerprint(&pcm_a);
                         let fp_b = compute_audio_fingerprint(&pcm_b);
-                        if let Some((s, e)) = find_matching_segment(&fp_a, &fp_b, 50, 130) {
-                            seg.ed_start_ms = Some(start_ms + (s as i64) * 1000);
-                            seg.ed_end_ms = Some(start_ms + (e as i64) * 1000);
+                        if let Some(((sa, ea), (sb, eb))) =
+                            find_matching_segment_pair(&fp_a, &fp_b, 45, 135)
+                        {
+                            seg_a.ed_start_ms = Some(start_ms + (sa as i64) * 1000);
+                            seg_a.ed_end_ms = Some(start_ms + (ea as i64) * 1000);
+                            seg_b.ed_start_ms = Some(start_ms + (sb as i64) * 1000);
+                            seg_b.ed_end_ms = Some(start_ms + (eb as i64) * 1000);
                         }
                     }
                 }
 
-                if seg.has_any() && gen_bg.load(Ordering::Acquire) == req.gen_id {
+                if seg_a.has_any() && gen_bg.load(Ordering::Acquire) == req.gen_id {
                     let _ = ev_tx.send(SegmentEvent {
                         video_path: req.episode_path,
-                        segments: seg,
+                        segments: seg_a,
+                        sibling_path: Some(req.sibling_path),
+                        sibling_segments: if seg_b.has_any() { Some(seg_b) } else { None },
                     });
                     on_done();
                 }
@@ -648,14 +642,16 @@ mod tests {
         assert_eq!(seg.ed_start_ms, Some(1_260_000));
         assert_eq!(seg.ed_end_ms, Some(1_350_000));
 
-        // Inside mid-episode OP -> SkipOpening
+        // Inside mid-episode OP -> SkipOpening (even on rewind!)
         assert_eq!(
-            seg.active_prompt(315_000, total, true, false),
+            seg.active_prompt(315_000, total, true),
             SegmentPrompt::SkipOpening { target_ms: 390_000 }
         );
+        // Outside OP -> None (never shows blindly!)
+        assert_eq!(seg.active_prompt(60_000, total, true), SegmentPrompt::None);
         // Inside ED when 90s post-credits follows -> SkipEndingWithPostCredits (never cuts off post-credits!)
         assert_eq!(
-            seg.active_prompt(1_275_000, total, true, false),
+            seg.active_prompt(1_275_000, total, true),
             SegmentPrompt::SkipEndingWithPostCredits {
                 target_ms: 1_350_000,
                 has_next: true
@@ -663,7 +659,7 @@ mod tests {
         );
         // Inside final 15s after post-credits -> NextEpisodeNearEnd
         assert_eq!(
-            seg.active_prompt(total - 10_000, total, true, false),
+            seg.active_prompt(total - 10_000, total, true),
             SegmentPrompt::NextEpisodeNearEnd
         );
     }

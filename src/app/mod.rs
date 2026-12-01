@@ -231,7 +231,6 @@ pub struct FluentPlayerApp {
     current_segments: EpisodeSegments,
     segment_worker: SegmentAnalysisWorker,
     segment_analysis_queued: bool,
-    op_quick_skipped_for: Option<String>,
     next_prompt_dismissed_for: Option<String>,
     last_track_poll: Instant,
     media_key_prev_down: [bool; 4],
@@ -362,7 +361,6 @@ impl FluentPlayerApp {
             current_segments: EpisodeSegments::default(),
             segment_worker,
             segment_analysis_queued: false,
-            op_quick_skipped_for: None,
             next_prompt_dismissed_for: None,
             last_track_poll: Instant::now() - Duration::from_secs(5),
             media_key_prev_down: [false; 4],
@@ -750,7 +748,6 @@ impl FluentPlayerApp {
         self.cached_chapters.clear();
         self.segment_worker.cancel_pending();
         self.segment_analysis_queued = false;
-        self.op_quick_skipped_for = None;
         self.next_prompt_dismissed_for = None;
         self.current_segments = self
             .history
@@ -1242,15 +1239,7 @@ impl FluentPlayerApp {
                         self.flush_current_progress();
                     }
                 }
-                KeyCmd::Seek(s) => {
-                    if s >= 80.0 && self.player.time_ms() < 360_000 {
-                        self.op_quick_skipped_for = self
-                            .current_video_path
-                            .as_ref()
-                            .map(|p| normalize_path_key(p));
-                    }
-                    self.seek_relative(s, window_focused);
-                }
+                KeyCmd::Seek(s) => self.seek_relative(s, window_focused),
                 KeyCmd::Vol(d) => self.player.change_volume_relative(d),
                 KeyCmd::Mute => {
                     self.player.toggle_mute();
@@ -1351,7 +1340,7 @@ impl FluentPlayerApp {
             }
         }
 
-        // 2b. Completed offline OP/ED audio fingerprint analysis
+        // 2b. Completed offline OP/ED audio fingerprint analysis (caches BOTH current & sibling episode!)
         while let Some(seg_ev) = self.segment_worker.poll() {
             self.history.save_episode_segments(
                 &seg_ev.video_path,
@@ -1360,6 +1349,15 @@ impl FluentPlayerApp {
                 seg_ev.segments.ed_start_ms,
                 seg_ev.segments.ed_end_ms,
             );
+            if let (Some(sib_p), Some(sib_seg)) = (&seg_ev.sibling_path, &seg_ev.sibling_segments) {
+                self.history.save_episode_segments(
+                    sib_p,
+                    sib_seg.op_start_ms,
+                    sib_seg.op_end_ms,
+                    sib_seg.ed_start_ms,
+                    sib_seg.ed_end_ms,
+                );
+            }
             if self
                 .current_video_path
                 .as_ref()
@@ -1657,12 +1655,9 @@ impl FluentPlayerApp {
             return;
         }
         let next_ep = self.playlist.next_episode();
-        let prompt = self.current_segments.active_prompt(
-            current_ms,
-            total_ms,
-            next_ep.is_some(),
-            self.main_overlay.is_visible(),
-        );
+        let prompt = self
+            .current_segments
+            .active_prompt(current_ms, total_ms, next_ep.is_some());
         if prompt == SegmentPrompt::None {
             return;
         }
@@ -1670,10 +1665,6 @@ impl FluentPlayerApp {
             .current_video_path
             .as_ref()
             .map(|p| normalize_path_key(p));
-        let is_quick_op = matches!(prompt, SegmentPrompt::QuickSkipOpening { .. });
-        if is_quick_op && self.op_quick_skipped_for == cur_key {
-            return;
-        }
         let is_next_card = matches!(
             prompt,
             SegmentPrompt::NextEpisodeAtEnding | SegmentPrompt::NextEpisodeNearEnd
@@ -1697,9 +1688,6 @@ impl FluentPlayerApp {
         ) {
             match act {
                 SegmentPromptAction::SkipToMs(target) => {
-                    if is_quick_op {
-                        self.op_quick_skipped_for = cur_key;
-                    }
                     self.player.set_time_ms(target);
                 }
                 SegmentPromptAction::PlayNextEpisode => {

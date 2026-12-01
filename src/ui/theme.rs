@@ -55,16 +55,30 @@ pub const ANIM_NORMAL: f32 = 0.18;
 pub const ANIM_SLIDE_FADE: f32 = 0.50;
 
 pub fn border_subtle() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    Color32::from_rgba_unmultiplied(255, 255, 255, 15)
 }
 
 pub fn border_strong() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 42)
+    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
 }
 
 pub fn border_focus() -> Color32 {
-    Color32::from_rgba_unmultiplied(0, 120, 212, 185)
+    Color32::from_rgba_unmultiplied(0, 120, 212, 165)
 }
+
+// Soft Dark Fluent Surface Tokens (preserves #0D0D0D / #161616 / #202020 / #0078D4 palette)
+pub const GLASS_SHELL_FILL: Color32 = Color32::from_rgba_premultiplied(18, 18, 20, 232);
+pub const GLASS_PANEL_FILL: Color32 = Color32::from_rgba_premultiplied(24, 24, 27, 215);
+pub const GLASS_PILL_FILL: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
+pub const GLASS_PILL_ACTIVE: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
+pub const GLASS_BORDER: Color32 = Color32::from_rgba_premultiplied(15, 15, 15, 15);
+pub const GLASS_BORDER_BRIGHT: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
+pub const WHITE_CTA_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub const WHITE_CTA_HOVER: Color32 = Color32::from_rgb(0xEA, 0xEA, 0xEE);
+pub const WHITE_CTA_FG: Color32 = Color32::from_rgb(0x10, 0x10, 0x12);
+pub const SKY_AMBIENT_TOP: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+pub const SKY_AMBIENT_MID: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
+pub const SKY_AMBIENT_BOT: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0C);
 
 pub fn shadow_popup() -> egui::Shadow {
     egui::Shadow {
@@ -104,6 +118,29 @@ pub fn configure_fluent_theme(ctx: &Context) {
                 }
             } else if let Some(vec) = fonts.families.get_mut(&FontFamily::Monospace) {
                 vec.insert(0, name.to_string());
+            }
+        }
+    }
+
+    // Append Windows CJK & full-width punctuation fallback fonts (fixes `□` tofu boxes on anime/CJK titles
+    // containing `【】`, `｜`, `・`, Hiragana, Katakana, Kanji, Hangul, or Hanzi).
+    let cjk_groups: &[(&str, &[&str])] = &[
+        ("cjk_jp", &["YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"]),
+        ("cjk_kr", &["malgun.ttf"]),
+        ("cjk_cn", &["msyh.ttc", "simhei.ttf"]),
+    ];
+    for (family_key, files) in cjk_groups {
+        for fname in *files {
+            let p = win_fonts.join(fname);
+            if let Ok(bytes) = fs::read(&p) {
+                fonts
+                    .font_data
+                    .insert((*family_key).to_string(), Arc::new(FontData::from_owned(bytes)));
+                if let Some(vec) = fonts.families.get_mut(&FontFamily::Proportional) {
+                    vec.insert(prop_inserted, (*family_key).to_string());
+                    prop_inserted += 1;
+                }
+                break;
             }
         }
     }
@@ -282,8 +319,19 @@ pub struct SeekSliderOutput {
     pub hover_info: Option<(f32, Pos2, f32)>, // (pct_0_to_1, pointer_pos, slider_top_y)
 }
 
-/// Sleek YouTube/Fluent-style clickable horizontal seek slider (`0.0..=1.0`).
+/// Sleek YouTube/Fluent-style clickable horizontal seek slider (`0.0..=1.0`)
+/// with smooth hover track expansion and cursor preview highlight.
 pub fn clickable_seek_slider(ui: &mut Ui, progress_0_to_1: f32, height: f32) -> SeekSliderOutput {
+    clickable_seek_slider_with_chapters(ui, progress_0_to_1, height, &[])
+}
+
+/// Seek slider variant that also renders subtle vertical chapter divider ticks (`0.0..=1.0`).
+pub fn clickable_seek_slider_with_chapters(
+    ui: &mut Ui,
+    progress_0_to_1: f32,
+    height: f32,
+    chapter_pcts: &[f32],
+) -> SeekSliderOutput {
     let desired_w = ui.available_width().max(40.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(desired_w, height), Sense::click_and_drag());
     if resp.hovered() {
@@ -311,19 +359,38 @@ pub fn clickable_seek_slider(ui: &mut Ui, progress_0_to_1: f32, height: f32) -> 
         .hover_pos()
         .map(|hp| (calc_pct(hp), hp, rect.top()));
 
+    let active_t = ui.ctx().animate_bool_with_time(
+        ui.id().with("fmp_seek_hover_t"),
+        resp.hovered() || is_dragging,
+        ANIM_FAST,
+    );
+
     let painter = ui.painter();
-    let groove_h = if resp.hovered() || is_dragging { 5.0 } else { 4.0 };
+    let groove_h = 4.0 + 2.5 * active_t;
+    let groove_r = (groove_h * 0.5).ceil() as u8;
     let cy = rect.center().y;
     let groove_rect = Rect::from_min_max(
         pos2(rect.left(), cy - groove_h * 0.5),
         pos2(rect.right(), cy + groove_h * 0.5),
     );
-    let groove_col = if resp.hovered() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 62)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 42)
-    };
-    painter.rect_filled(groove_rect, CornerRadius::same(2), groove_col);
+    let groove_col = Color32::from_rgba_unmultiplied(255, 255, 255, (36.0 + 20.0 * active_t) as u8);
+    painter.rect_filled(groove_rect, CornerRadius::same(groove_r), groove_col);
+
+    // Subtle YouTube-style hover preview bar up to cursor
+    if let Some((h_pct, _, _)) = hover_info {
+        if h_pct > display_pct {
+            let hover_x = rect.left() + rect.width() * h_pct;
+            let hover_rect = Rect::from_min_max(
+                pos2(rect.left(), cy - groove_h * 0.5),
+                pos2(hover_x, cy + groove_h * 0.5),
+            );
+            painter.rect_filled(
+                hover_rect,
+                CornerRadius::same(groove_r),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 58),
+            );
+        }
+    }
 
     let fill_x = rect.left() + rect.width() * display_pct;
     if display_pct > 0.0 {
@@ -331,14 +398,40 @@ pub fn clickable_seek_slider(ui: &mut Ui, progress_0_to_1: f32, height: f32) -> 
             pos2(rect.left(), cy - groove_h * 0.5),
             pos2(fill_x, cy + groove_h * 0.5),
         );
-        painter.rect_filled(fill_rect, CornerRadius::same(2), COLOR_ACCENT);
+        painter.rect_filled(fill_rect, CornerRadius::same(groove_r), COLOR_ACCENT);
     }
 
-    let handle_r = if resp.hovered() || is_dragging { 7.0 } else { 5.5 };
+    // Chapter marker notches along the seekbar groove
+    for &ch_pct in chapter_pcts {
+        if ch_pct > 0.005 && ch_pct < 0.995 {
+            let x = rect.left() + rect.width() * ch_pct;
+            painter.rect_filled(
+                Rect::from_min_max(
+                    pos2(x - 1.0, cy - groove_h * 0.5 - 0.5),
+                    pos2(x + 1.0, cy + groove_h * 0.5 + 0.5),
+                ),
+                0.0,
+                Color32::from_rgba_unmultiplied(13, 13, 15, 235),
+            );
+        }
+    }
+
+    let handle_r = 4.5 + 2.8 * active_t;
     let handle_center = pos2(fill_x.clamp(rect.left() + handle_r, rect.right() - handle_r), cy);
+    if active_t > 0.05 {
+        painter.circle_filled(
+            handle_center,
+            handle_r + 3.0 * active_t,
+            Color32::from_rgba_unmultiplied(0, 120, 212, (64.0 * active_t) as u8),
+        );
+    }
     painter.circle_filled(handle_center, handle_r, Color32::WHITE);
-    if resp.hovered() || is_dragging {
-        painter.circle_stroke(handle_center, handle_r, Stroke::new(2.0_f32, COLOR_ACCENT));
+    if active_t > 0.1 {
+        painter.circle_stroke(
+            handle_center,
+            handle_r,
+            Stroke::new(1.5_f32, COLOR_ACCENT),
+        );
     }
 
     SeekSliderOutput {
@@ -346,6 +439,57 @@ pub fn clickable_seek_slider(ui: &mut Ui, progress_0_to_1: f32, height: f32) -> 
         is_dragging,
         hover_info,
     }
+}
+
+/// GPU-interpolated horizontal linear gradient (zero banding / zero square artifacts).
+pub fn paint_horizontal_gradient(
+    painter: &egui::Painter,
+    rect: Rect,
+    left: Color32,
+    right: Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    let i0 = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.add_triangle(i0, i0 + 1, i0 + 2);
+    mesh.add_triangle(i0, i0 + 2, i0 + 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// GPU-interpolated vertical linear gradient (zero banding / zero square artifacts).
+pub fn paint_vertical_gradient(
+    painter: &egui::Painter,
+    rect: Rect,
+    top: Color32,
+    bottom: Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    let i0 = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(i0, i0 + 1, i0 + 2);
+    mesh.add_triangle(i0, i0 + 2, i0 + 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// GPU-interpolated 3-stop vertical gradient (top -> mid -> bottom, zero banding).
+pub fn paint_vertical_gradient_3(
+    painter: &egui::Painter,
+    rect: Rect,
+    top: Color32,
+    mid: Color32,
+    bottom: Color32,
+) {
+    let mid_y = rect.center().y;
+    let top_rect = Rect::from_min_max(rect.min, pos2(rect.right(), mid_y));
+    let bot_rect = Rect::from_min_max(pos2(rect.left(), mid_y), rect.max);
+    paint_vertical_gradient(painter, top_rect, top, mid);
+    paint_vertical_gradient(painter, bot_rect, mid, bottom);
 }
 
 /// Sleek clickable volume slider (`0..=100`) returning `Some(new_vol)` when changed.

@@ -208,6 +208,10 @@ impl HistoryDatabase {
             CREATE TABLE IF NOT EXISTS library_hidden (
                 norm_path TEXT PRIMARY KEY,
                 hidden_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );",
         )
         .map_err(|e| format!("Lỗi tạo bảng schema: {e}"))?;
@@ -604,6 +608,39 @@ impl HistoryDatabase {
             )?;
             Ok(())
         })
+    }
+
+    /// Persist a lightweight key/value user preference in `app_settings`.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        if key.trim().is_empty() {
+            return Ok(());
+        }
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO app_settings(key, value) VALUES (?1, ?2);",
+                params![key, value],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Load all persisted user preferences from `app_settings`.
+    pub fn load_all_settings(&self) -> Result<std::collections::HashMap<String, String>, String> {
+        let guard = self.conn.lock().map_err(|_| "Lock poisoned".to_string())?;
+        let Some(conn) = guard.as_ref() else {
+            return Ok(std::collections::HashMap::new());
+        };
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM app_settings;")
+            .map_err(|e| format!("Lỗi đọc app_settings: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| format!("Lỗi duyệt app_settings: {e}"))?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows.flatten() {
+            out.insert(row.0, row.1);
+        }
+        Ok(out)
     }
 
     pub fn reconcile_missing_files(&self) -> Result<Vec<PathBuf>, String> {

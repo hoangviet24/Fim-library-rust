@@ -196,6 +196,19 @@ impl HistoryService {
         }
     }
 
+    pub fn load_all_settings(&self) -> std::collections::HashMap<String, String> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.load_all_settings().ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) {
+        if let Some(ref db) = self.db {
+            let _ = db.set_setting(key, value);
+        }
+    }
+
     pub fn sync_all_and_close(&mut self, create_final_backup: bool) {
         if let Some(ref db) = self.db {
             let ordered_items: Vec<(PathBuf, f64, f64)> = self

@@ -34,6 +34,21 @@ impl PlayerState {
     }
 }
 
+/// A selectable audio or subtitle track reported by libVLC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackOption {
+    pub id: i32,
+    pub name: String,
+}
+
+/// A chapter marker (e.g. Opening, Part A, Ending) inside a media container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChapterMarker {
+    pub start_ms: i64,
+    pub duration_ms: i64,
+    pub name: String,
+}
+
 /// Decoded RGBA video frame snapshot ready for GPU texture upload.
 #[derive(Clone)]
 pub struct FrameSnapshot {
@@ -46,6 +61,7 @@ pub struct FrameSnapshot {
 struct SharedFrameBuffer {
     decode_scratch: Vec<u8>,
     ready_rgba: Arc<Vec<u8>>,
+    back_rgba: Arc<Vec<u8>>,
     width: usize,
     height: usize,
     src_w: usize,
@@ -64,6 +80,7 @@ impl FrameSink {
             inner: Mutex::new(SharedFrameBuffer {
                 decode_scratch: vec![0u8; 64 * 64 * 4],
                 ready_rgba: Arc::new(Vec::new()),
+                back_rgba: Arc::new(Vec::new()),
                 width: 0,
                 height: 0,
                 src_w: 0,
@@ -77,6 +94,7 @@ impl FrameSink {
     fn clear_frame(&self) {
         if let Ok(mut g) = self.inner.lock() {
             g.ready_rgba = Arc::new(Vec::new());
+            g.back_rgba = Arc::new(Vec::new());
             g.width = 0;
             g.height = 0;
         }
@@ -174,18 +192,32 @@ unsafe extern "C" fn vmem_unlock(
         let h = guard.height;
         let total = w.saturating_mul(h).saturating_mul(4);
         if w > 0 && h > 0 && guard.decode_scratch.len() >= total {
-            let mut rgba = vec![0u8; total];
+            // Ping-pong double buffer: reuse `back_rgba` allocation when uniquely owned (zero alloc/frame!)
+            let mut next_arc = std::mem::replace(&mut guard.back_rgba, Arc::new(Vec::new()));
+            let dst_buf = match Arc::get_mut(&mut next_arc) {
+                Some(v) => {
+                    if v.len() != total {
+                        v.resize(total, 0);
+                    }
+                    v
+                }
+                None => {
+                    next_arc = Arc::new(vec![0u8; total]);
+                    Arc::get_mut(&mut next_arc).unwrap()
+                }
+            };
             // Convert libVLC little-endian RV32 (BGRA) -> RGBA for GPU texture upload
             for (src, dst) in guard.decode_scratch[..total]
                 .chunks_exact(4)
-                .zip(rgba.chunks_exact_mut(4))
+                .zip(dst_buf.chunks_exact_mut(4))
             {
                 dst[0] = src[2];
                 dst[1] = src[1];
                 dst[2] = src[0];
                 dst[3] = 255;
             }
-            guard.ready_rgba = Arc::new(rgba);
+            let prev_ready = std::mem::replace(&mut guard.ready_rgba, next_arc);
+            guard.back_rgba = prev_ready;
             sink.seq.fetch_add(1, Ordering::Release);
         }
     }
@@ -623,6 +655,265 @@ impl MediaEngine {
     pub fn adjust_rate(&mut self, delta: f32) {
         self.set_rate(self.rate + delta);
     }
+
+    /// List available audio tracks for the currently playing media.
+    pub fn audio_tracks(&self) -> Vec<TrackOption> {
+        let Some(api) = self.api else {
+            return Vec::new();
+        };
+        if self.player.is_null() {
+            return Vec::new();
+        }
+        let (Some(get_desc), Some(release)) = (
+            api.audio_get_track_description,
+            api.track_description_list_release,
+        ) else {
+            return Vec::new();
+        };
+        // SAFETY: `self.player` is valid; list head is freed immediately via `release`.
+        unsafe {
+            let head = get_desc(self.player);
+            let tracks = collect_track_descriptions(head);
+            if !head.is_null() {
+                release(head);
+            }
+            tracks
+        }
+    }
+
+    pub fn current_audio_track(&self) -> i32 {
+        let Some(api) = self.api else {
+            return -1;
+        };
+        if self.player.is_null() {
+            return -1;
+        }
+        let Some(get_track) = api.audio_get_track else {
+            return -1;
+        };
+        // SAFETY: `self.player` is valid.
+        unsafe { get_track(self.player) }
+    }
+
+    pub fn set_audio_track(&mut self, track_id: i32) {
+        if let Some(api) = self.api {
+            if !self.player.is_null() {
+                if let Some(set_track) = api.audio_set_track {
+                    // SAFETY: `self.player` is valid.
+                    unsafe {
+                        let _ = set_track(self.player, track_id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// List available subtitle (SPU) tracks for the currently playing media.
+    pub fn subtitle_tracks(&self) -> Vec<TrackOption> {
+        let Some(api) = self.api else {
+            return Vec::new();
+        };
+        if self.player.is_null() {
+            return Vec::new();
+        }
+        let (Some(get_desc), Some(release)) = (
+            api.video_get_spu_description,
+            api.track_description_list_release,
+        ) else {
+            return Vec::new();
+        };
+        // SAFETY: `self.player` is valid; list head is freed immediately via `release`.
+        unsafe {
+            let head = get_desc(self.player);
+            let tracks = collect_track_descriptions(head);
+            if !head.is_null() {
+                release(head);
+            }
+            tracks
+        }
+    }
+
+    pub fn current_subtitle_track(&self) -> i32 {
+        let Some(api) = self.api else {
+            return -1;
+        };
+        if self.player.is_null() {
+            return -1;
+        }
+        let Some(get_spu) = api.video_get_spu else {
+            return -1;
+        };
+        // SAFETY: `self.player` is valid.
+        unsafe { get_spu(self.player) }
+    }
+
+    pub fn set_subtitle_track(&mut self, track_id: i32) {
+        if let Some(api) = self.api {
+            if !self.player.is_null() {
+                if let Some(set_spu) = api.video_set_spu {
+                    // SAFETY: `self.player` is valid.
+                    unsafe {
+                        let _ = set_spu(self.player, track_id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Current subtitle sync delay in milliseconds.
+    pub fn subtitle_delay_ms(&self) -> i64 {
+        let Some(api) = self.api else {
+            return 0;
+        };
+        if self.player.is_null() {
+            return 0;
+        }
+        let Some(get_delay) = api.video_get_spu_delay else {
+            return 0;
+        };
+        // libVLC returns delay in microseconds
+        unsafe { get_delay(self.player) / 1000 }
+    }
+
+    pub fn set_subtitle_delay_ms(&mut self, delay_ms: i64) {
+        if let Some(api) = self.api {
+            if !self.player.is_null() {
+                if let Some(set_delay) = api.video_set_spu_delay {
+                    let clamped_us = delay_ms.clamp(-60_000, 60_000) * 1000;
+                    // SAFETY: `self.player` is valid.
+                    unsafe {
+                        let _ = set_delay(self.player, clamped_us);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Load and select an external subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`).
+    pub fn add_subtitle_file(&mut self, path: &Path) -> Result<(), String> {
+        let Some(api) = self.api else {
+            return Err("libVLC chưa sẵn sàng.".to_string());
+        };
+        if self.player.is_null() {
+            return Err("Chưa có trình phát đang hoạt động.".to_string());
+        }
+        let Some(add_slave) = api.player_add_slave else {
+            return Err("Phiên bản libVLC không hỗ trợ nạp phụ đề ngoài.".to_string());
+        };
+        if !path.is_file() {
+            return Err("Tệp phụ đề không tồn tại.".to_string());
+        }
+        let uri = path_to_file_uri(path);
+        let c_uri = CString::new(uri).map_err(|_| "Đường dẫn phụ đề không hợp lệ.".to_string())?;
+        // libvlc_media_slave_type_subtitle = 0
+        let rc = unsafe { add_slave(self.player, 0, c_uri.as_ptr(), true) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err("Không thể nạp tệp phụ đề này.".to_string())
+        }
+    }
+
+    /// Return chapter markers (e.g. Opening / Part A / Ending) for the current media.
+    pub fn chapter_markers(&self) -> Vec<ChapterMarker> {
+        let Some(api) = self.api else {
+            return Vec::new();
+        };
+        if self.player.is_null() {
+            return Vec::new();
+        }
+        let (Some(get_ch), Some(release_ch)) = (
+            api.player_get_full_chapter_descriptions,
+            api.chapter_descriptions_release,
+        ) else {
+            return Vec::new();
+        };
+        let mut raw_ptr: *mut *mut crate::player::vlc_ffi::LibVlcChapterDescription =
+            std::ptr::null_mut();
+        // SAFETY: `self.player` is valid; returned array is freed via `release_ch`.
+        unsafe {
+            let count = get_ch(self.player, -1, &mut raw_ptr);
+            if count <= 0 || raw_ptr.is_null() {
+                return Vec::new();
+            }
+            let slice = std::slice::from_raw_parts(raw_ptr, count as usize);
+            let mut out = Vec::with_capacity(count as usize);
+            for (idx, &ch_ptr) in slice.iter().enumerate() {
+                if ch_ptr.is_null() {
+                    continue;
+                }
+                let ch = &*ch_ptr;
+                let name = if ch.psz_name.is_null() {
+                    format!("Chương {}", idx + 1)
+                } else {
+                    std::ffi::CStr::from_ptr(ch.psz_name)
+                        .to_string_lossy()
+                        .trim()
+                        .to_string()
+                };
+                out.push(ChapterMarker {
+                    start_ms: ch.i_time_offset.max(0),
+                    duration_ms: ch.i_duration.max(0),
+                    name: if name.is_empty() {
+                        format!("Chương {}", idx + 1)
+                    } else {
+                        name
+                    },
+                });
+            }
+            release_ch(raw_ptr, count as c_uint);
+            out
+        }
+    }
+}
+
+unsafe fn collect_track_descriptions(
+    mut cur: *mut crate::player::vlc_ffi::LibVlcTrackDescription,
+) -> Vec<TrackOption> {
+    let mut out = Vec::new();
+    let mut safety_limit = 64usize;
+    while !cur.is_null() && safety_limit > 0 {
+        safety_limit -= 1;
+        let item = &*cur;
+        let name = if item.psz_name.is_null() {
+            format!("Track {}", item.i_id)
+        } else {
+            std::ffi::CStr::from_ptr(item.psz_name)
+                .to_string_lossy()
+                .trim()
+                .to_string()
+        };
+        out.push(TrackOption {
+            id: item.i_id,
+            name: if item.i_id == -1 {
+                "Tắt".to_string()
+            } else if name.is_empty() {
+                format!("Track {}", item.i_id)
+            } else {
+                name
+            },
+        });
+        cur = item.p_next;
+    }
+    out
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_start_matches('/');
+    let mut encoded = String::with_capacity(trimmed.len() + 16);
+    encoded.push_str("file:///");
+    for b in trimmed.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                encoded.push(b as char);
+            }
+            _ => {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    encoded
 }
 
 impl Drop for MediaEngine {

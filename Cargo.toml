@@ -1,6 +1,6 @@
 [package]
 name = "fluent-media-player"
-version = "3.2.0"
+version = "3.3.0"
 edition = "2021"
 authors = ["Fluent Media Player Team"]
 description = "Modern, secure, native Windows video library and media player powered by Rust and libVLC"
@@ -46,6 +46,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

@@ -1,3 +1,7 @@
+pub mod watcher;
+
+pub use watcher::FolderWatcher;
+
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};

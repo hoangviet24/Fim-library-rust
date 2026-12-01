@@ -1,3 +1,6 @@
+mod helpers;
+mod settings;
+
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -11,17 +14,22 @@ use egui::{
     Sense, TextureHandle, TextureOptions, ViewportBuilder, ViewportCommand,
 };
 
+use self::helpers::{clean_movie_title, is_subtitle_file, load_image_texture, load_thumb_and_backdrop};
+use self::settings::{restore_user_settings, save_user_settings as persist_user_settings};
+
 use crate::config::{
     AppConfig, APP_NAME, APP_USER_MODEL_ID, VALID_VIDEO_EXTENSIONS,
 };
 use crate::database::HistoryDatabase;
 use crate::filesystem::{
     open_in_explorer_safely, register_windows_open_with, safe_delete_file, safe_rename_file,
-    spawn_single_instance_listener, try_forward_to_running_instance, IpcEvent,
+    spawn_single_instance_listener, try_forward_to_running_instance, FolderWatcher, IpcEvent,
 };
 use crate::history::HistoryService;
 use crate::library::VideoLibrary;
-use crate::player::{invalidate_metadata_cache, MediaEngine, PlayerState};
+use crate::player::{
+    invalidate_metadata_cache, ChapterMarker, MediaEngine, PlayerState, TrackOption,
+};
 use crate::playlist::PlaylistManager;
 use crate::security::{
     clear_application_data, sanitize_for_log, validate_directory_path, validate_media_input,
@@ -30,7 +38,7 @@ use crate::security::{
 };
 use crate::thumbnail::{
     find_sidecar_poster, get_cached_thumbnail, invalidate_thumbnail, is_image_file_mostly_black,
-    relocate_thumbnail, PreviewManager, ThumbnailWorker,
+    relocate_thumbnail, save_live_frame_thumbnail, PreviewManager, ThumbnailWorker,
 };
 use crate::ui::controls::{
     render_seek_preview_popup, ControlsAction, ControlsBarProps, ControlsBarState,
@@ -45,7 +53,7 @@ use crate::ui::landing::{
     render_library_home, render_update_modal, LandingAction, LibraryVideoItem, LibraryViewState,
 };
 use crate::ui::overlay::{OverlayAction, OverlayController, OverlayMode};
-use crate::ui::sidebar::{render_playlist_sidebar, SidebarAction};
+use crate::ui::sidebar::{render_playlist_sidebar, PlaylistDensity, SidebarAction};
 use crate::ui::theme::{
     apply_win32_window_polish, border_subtle, configure_fluent_theme, extract_hwnd,
     load_viewport_icon, set_process_app_user_model_id, COLOR_BG_APP, COLOR_TEXT_PRIMARY,
@@ -208,20 +216,32 @@ pub struct FluentPlayerApp {
     logo_texture: Option<TextureHandle>,
     thumb_worker: ThumbnailWorker,
     thumb_textures: HashMap<String, TextureHandle>,
+    ambient_backdrop_textures: HashMap<String, TextureHandle>,
+    healed_thumb_keys: std::collections::HashSet<String>,
     preview_manager: PreviewManager,
     preview_texture: Option<TextureHandle>,
     last_preview_key: Option<(String, u64)>,
+
+    cached_sub_tracks: Vec<TrackOption>,
+    cached_audio_tracks: Vec<TrackOption>,
+    cached_chapters: Vec<ChapterMarker>,
+    last_track_poll: Instant,
+    media_key_prev_down: [bool; 4],
 
     controls_state: ControlsBarState,
     main_overlay: OverlayController,
     popout_overlay: OverlayController,
     fullscreen: FullscreenController,
+    fullscreen_keep_player_ui: bool,
     is_playlist_visible: bool,
     playlist_width: f32,
+    playlist_density: PlaylistDensity,
+    playlist_last_active: Instant,
     is_popout_open: bool,
 
     modals: ModalManager,
     saved_folders: Vec<PathBuf>,
+    folder_watcher: FolderWatcher,
     hidden_library_keys: std::collections::HashSet<String>,
     library_items: Vec<LibraryVideoItem>,
     library_view: LibraryViewState,
@@ -317,18 +337,32 @@ impl FluentPlayerApp {
             logo_texture,
             thumb_worker,
             thumb_textures: HashMap::new(),
+            ambient_backdrop_textures: HashMap::new(),
+            healed_thumb_keys: std::collections::HashSet::new(),
             preview_manager,
             preview_texture: None,
             last_preview_key: None,
+            cached_sub_tracks: Vec::new(),
+            cached_audio_tracks: Vec::new(),
+            cached_chapters: Vec::new(),
+            last_track_poll: Instant::now() - Duration::from_secs(5),
+            media_key_prev_down: [false; 4],
             controls_state: ControlsBarState::default(),
             main_overlay: OverlayController::default(),
             popout_overlay: OverlayController::default(),
             fullscreen: FullscreenController::default(),
+            fullscreen_keep_player_ui: false,
             is_playlist_visible: true,
             playlist_width: 345.0,
+            playlist_density: PlaylistDensity::Comfortable,
+            playlist_last_active: Instant::now(),
             is_popout_open: false,
             modals,
             saved_folders: Vec::new(),
+            folder_watcher: {
+                let ctx_w = ctx.clone();
+                FolderWatcher::new(Arc::new(move || ctx_w.request_repaint()))
+            },
             hidden_library_keys: std::collections::HashSet::new(),
             library_items: Vec::new(),
             library_view: LibraryViewState::default(),
@@ -336,6 +370,14 @@ impl FluentPlayerApp {
             ipc_rx,
             last_tick: Instant::now(),
         };
+
+        restore_user_settings(
+            &app.history,
+            &mut app.player,
+            &mut app.playlist_width,
+            &mut app.playlist_density,
+            &mut app.library_view,
+        );
 
         // Restore persisted Film Library folders & hidden exclusions in local offline mode
         app.hidden_library_keys = app.history.load_hidden_library_videos();
@@ -349,6 +391,7 @@ impl FluentPlayerApp {
             }
         }
         if !app.saved_folders.is_empty() {
+            app.folder_watcher.set_folders(&app.saved_folders);
             app.rescan_saved_library(&ctx);
         }
 
@@ -405,6 +448,13 @@ impl FluentPlayerApp {
                     .modals
                     .open_message("Đường dẫn không hợp lệ", sanitize_for_log(&e.to_string())),
             }
+        } else if is_subtitle_file(path) && self.current_video_path.is_some() {
+            match self.player.add_subtitle_file(path) {
+                Ok(()) => self.refresh_playback_tracks(),
+                Err(e) => self
+                    .modals
+                    .open_message("Không thể nạp phụ đề", sanitize_for_log(&e)),
+            }
         } else {
             match validate_media_input(&path.to_string_lossy(), VALID_VIDEO_EXTENSIONS) {
                 Ok(safe_file) => self.play_single_file(ctx, &safe_file),
@@ -413,6 +463,38 @@ impl FluentPlayerApp {
                     .open_message("Đường dẫn không hợp lệ", sanitize_for_log(&e.to_string())),
             }
         }
+    }
+
+    fn open_subtitle_dialog(&mut self) {
+        if let Some(file) = rfd::FileDialog::new()
+            .set_title("Chọn tệp phụ đề")
+            .add_filter("Subtitle Files", &["srt", "ass", "ssa", "vtt", "sub"])
+            .pick_file()
+        {
+            match self.player.add_subtitle_file(&file) {
+                Ok(()) => self.refresh_playback_tracks(),
+                Err(e) => self
+                    .modals
+                    .open_message("Không thể nạp phụ đề", sanitize_for_log(&e)),
+            }
+        }
+    }
+
+    fn refresh_playback_tracks(&mut self) {
+        self.cached_sub_tracks = self.player.subtitle_tracks();
+        self.cached_audio_tracks = self.player.audio_tracks();
+        self.cached_chapters = self.player.chapter_markers();
+        self.last_track_poll = Instant::now();
+    }
+
+    fn save_user_settings(&self) {
+        persist_user_settings(
+            &self.history,
+            &self.player,
+            self.playlist_width,
+            self.playlist_density,
+            &self.library_view,
+        );
     }
 
     fn load_folder(&mut self, ctx: &Context, root_folder: &Path) {
@@ -467,6 +549,7 @@ impl FluentPlayerApp {
     }
 
     fn rescan_saved_library(&mut self, ctx: &Context) {
+        self.folder_watcher.set_folders(&self.saved_folders);
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
@@ -614,6 +697,10 @@ impl FluentPlayerApp {
 
         self.current_video_path = Some(safe_path.clone());
         self.ended_handled_for = None;
+        self.cached_sub_tracks.clear();
+        self.cached_audio_tracks.clear();
+        self.cached_chapters.clear();
+        self.last_track_poll = Instant::now() - Duration::from_secs(5);
         self.playlist.select_episode(&safe_path);
         self.player.play();
 
@@ -648,19 +735,21 @@ impl FluentPlayerApp {
                 continue;
             }
             if let Some(sidecar) = find_sidecar_poster(&path) {
-                if let Some(tex) =
-                    load_image_texture(ctx, &format!("thumb_{norm_key}"), &sidecar)
+                if let Some((tex, blur_tex)) =
+                    load_thumb_and_backdrop(ctx, &norm_key, &sidecar)
                 {
-                    self.thumb_textures.insert(norm_key, tex);
+                    self.thumb_textures.insert(norm_key.clone(), tex);
+                    self.ambient_backdrop_textures.insert(norm_key, blur_tex);
                     continue;
                 }
             }
             if let Some(cached) = get_cached_thumbnail(&path, &self.config.thumb_cache_dir) {
                 if !is_image_file_mostly_black(&cached) {
-                    if let Some(tex) =
-                        load_image_texture(ctx, &format!("thumb_{norm_key}"), &cached)
+                    if let Some((tex, blur_tex)) =
+                        load_thumb_and_backdrop(ctx, &norm_key, &cached)
                     {
-                        self.thumb_textures.insert(norm_key, tex);
+                        self.thumb_textures.insert(norm_key.clone(), tex);
+                        self.ambient_backdrop_textures.insert(norm_key, blur_tex);
                         continue;
                     }
                 } else {
@@ -942,6 +1031,7 @@ impl FluentPlayerApp {
     }
 
     fn enter_fullscreen(&mut self, ctx: &Context) {
+        self.fullscreen_keep_player_ui = false;
         if self.fullscreen.is_active() {
             return;
         }
@@ -954,7 +1044,22 @@ impl FluentPlayerApp {
         self.main_overlay.show_from_explicit_action(true);
     }
 
+    fn enter_player_fullscreen(&mut self, ctx: &Context) {
+        self.fullscreen_keep_player_ui = true;
+        self.is_playlist_visible = true;
+        if self.is_popout_open {
+            self.is_popout_open = false;
+        }
+        self.view = ActiveView::Player;
+        self.controls_state.close_popups();
+        if !self.fullscreen.is_active() {
+            self.fullscreen.enter(ctx, self.hwnd);
+        }
+        self.main_overlay.hide_immediately(false);
+    }
+
     fn exit_fullscreen(&mut self, ctx: &Context) {
+        self.fullscreen_keep_player_ui = false;
         if !self.fullscreen.is_active() {
             return;
         }
@@ -963,10 +1068,18 @@ impl FluentPlayerApp {
     }
 
     fn toggle_fullscreen(&mut self, ctx: &Context) {
-        if self.fullscreen.is_active() {
+        if self.fullscreen.is_active() && !self.fullscreen_keep_player_ui {
             self.exit_fullscreen(ctx);
         } else {
             self.enter_fullscreen(ctx);
+        }
+    }
+
+    fn toggle_player_fullscreen(&mut self, ctx: &Context) {
+        if self.fullscreen.is_active() && self.fullscreen_keep_player_ui {
+            self.exit_fullscreen(ctx);
+        } else {
+            self.enter_player_fullscreen(ctx);
         }
     }
 
@@ -1000,6 +1113,7 @@ impl FluentPlayerApp {
             Vol(i32),
             Mute,
             ToggleFs,
+            TogglePlayerFs,
             ExitFs,
             Prev,
             Next,
@@ -1007,6 +1121,7 @@ impl FluentPlayerApp {
             OpenFolder,
             OpenFile,
             Speed(f32),
+            SubDelay(i64),
         }
 
         let mut cmd = None;
@@ -1031,6 +1146,8 @@ impl FluentPlayerApp {
                     cmd = Some(KeyCmd::Vol(-5));
                 } else if i.key_pressed(Key::M) {
                     cmd = Some(KeyCmd::Mute);
+                } else if i.modifiers.shift && i.key_pressed(Key::F) {
+                    cmd = Some(KeyCmd::TogglePlayerFs);
                 } else if i.key_pressed(Key::F) || i.key_pressed(Key::F11) {
                     cmd = Some(KeyCmd::ToggleFs);
                 } else if i.key_pressed(Key::Escape) {
@@ -1047,6 +1164,10 @@ impl FluentPlayerApp {
                     cmd = Some(KeyCmd::Speed(-0.25));
                 } else if i.key_pressed(Key::CloseBracket) {
                     cmd = Some(KeyCmd::Speed(0.25));
+                } else if i.key_pressed(Key::G) {
+                    cmd = Some(KeyCmd::SubDelay(-100));
+                } else if i.key_pressed(Key::H) {
+                    cmd = Some(KeyCmd::SubDelay(100));
                 }
             }
         });
@@ -1068,14 +1189,67 @@ impl FluentPlayerApp {
                     self.player.toggle_mute();
                 }
                 KeyCmd::ToggleFs => self.toggle_fullscreen(ctx),
+                KeyCmd::TogglePlayerFs => self.toggle_player_fullscreen(ctx),
                 KeyCmd::ExitFs => self.exit_fullscreen(ctx),
                 KeyCmd::Prev => self.play_prev(ctx),
                 KeyCmd::Next => self.play_next(ctx),
                 KeyCmd::TogglePlaylist => {
                     self.is_playlist_visible = !self.is_playlist_visible;
+                    if self.is_playlist_visible {
+                        self.playlist_last_active = Instant::now();
+                    }
                 }
                 KeyCmd::Speed(d) => self.player.adjust_rate(d),
+                KeyCmd::SubDelay(delta) => {
+                    let cur = self.player.subtitle_delay_ms();
+                    self.player.set_subtitle_delay_ms(cur + delta);
+                }
             }
+        }
+    }
+
+    /// Poll Windows hardware media keys (Play/Pause, Next, Previous, Stop) from keyboards & Bluetooth headsets.
+    fn poll_hardware_media_keys(&mut self, ctx: &Context) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                GetAsyncKeyState, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+                VK_MEDIA_STOP,
+            };
+            if self.current_video_path.is_none() {
+                return;
+            }
+            let vks = [
+                VK_MEDIA_PLAY_PAUSE as i32,
+                VK_MEDIA_NEXT_TRACK as i32,
+                VK_MEDIA_PREV_TRACK as i32,
+                VK_MEDIA_STOP as i32,
+            ];
+            for (idx, vk) in vks.into_iter().enumerate() {
+                let down = unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+                let rising = down && !self.media_key_prev_down[idx];
+                self.media_key_prev_down[idx] = down;
+                if rising {
+                    match idx {
+                        0 => {
+                            if !self.player.toggle_play() {
+                                self.flush_current_progress();
+                            }
+                        }
+                        1 => self.play_next(ctx),
+                        2 => self.play_prev(ctx),
+                        3 => {
+                            self.player.pause();
+                            self.flush_current_progress();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ctx;
         }
     }
 
@@ -1083,6 +1257,9 @@ impl FluentPlayerApp {
 
     fn pump_background_events(&mut self, ctx: &Context) {
         self.updater.poll();
+        if self.folder_watcher.take_changed() && !self.saved_folders.is_empty() {
+            self.rescan_saved_library(ctx);
+        }
         // 1. Single-Instance IPC events
         let mut incoming_ipc = Vec::new();
         if let Some(ref rx) = self.ipc_rx {
@@ -1101,14 +1278,47 @@ impl FluentPlayerApp {
         // 2. Completed playlist thumbnails
         while let Some(ev) = self.thumb_worker.poll() {
             let key = normalize_path_key(&ev.video_path);
-            if let Some(tex) = load_image_texture(ctx, &format!("thumb_{key}"), &ev.thumb_path) {
-                self.thumb_textures.insert(key, tex);
+            if let Some((tex, blur_tex)) = load_thumb_and_backdrop(ctx, &key, &ev.thumb_path) {
+                self.thumb_textures.insert(key.clone(), tex);
+                self.ambient_backdrop_textures.insert(key, blur_tex);
             }
         }
 
-        // 3. Upload latest decoded video frame into GPU texture
+        // 3. Upload latest decoded video frame into GPU texture (+ zero-cost black-thumbnail self-heal)
         if let Some(snap) = self.player.poll_frame(self.last_video_frame_seq) {
             self.last_video_frame_seq = snap.seq;
+
+            if let Some(ref cur_path) = self.current_video_path.clone() {
+                if self.player.is_playing() && self.player.time_ms() >= 2_500 {
+                    let norm_key = normalize_path_key(cur_path);
+                    if !self.healed_thumb_keys.contains(&norm_key) {
+                        let needs_heal = !self.thumb_textures.contains_key(&norm_key)
+                            || get_cached_thumbnail(cur_path, &self.config.thumb_cache_dir)
+                                .is_none_or(|p| is_image_file_mostly_black(&p));
+                        if needs_heal {
+                            if let Some(saved_thumb) = save_live_frame_thumbnail(
+                                cur_path,
+                                &self.config.thumb_cache_dir,
+                                &snap.rgba,
+                                snap.width,
+                                snap.height,
+                            ) {
+                                if let Some((tex, blur_tex)) =
+                                    load_thumb_and_backdrop(ctx, &norm_key, &saved_thumb)
+                                {
+                                    self.thumb_textures.insert(norm_key.clone(), tex);
+                                    self.ambient_backdrop_textures
+                                        .insert(norm_key.clone(), blur_tex);
+                                }
+                                self.healed_thumb_keys.insert(norm_key);
+                            }
+                        } else {
+                            self.healed_thumb_keys.insert(norm_key);
+                        }
+                    }
+                }
+            }
+
             let color_img =
                 ColorImage::from_rgba_unmultiplied([snap.width, snap.height], &snap.rgba);
             match &mut self.video_texture {
@@ -1127,6 +1337,17 @@ impl FluentPlayerApp {
                 self.video_aspect = snap.width as f32 / snap.height.max(1) as f32;
             }
         }
+
+        // Refresh subtitle/audio tracks & chapter markers periodically while media is loaded
+        if self.current_video_path.is_some()
+            && (self.last_track_poll.elapsed() >= Duration::from_millis(1500)
+                || (self.controls_state.track_menu_open
+                    && self.last_track_poll.elapsed() >= Duration::from_millis(400)))
+        {
+            self.refresh_playback_tracks();
+        }
+
+        self.poll_hardware_media_keys(ctx);
 
         // 4. Deferred resume seek once libVLC enters Playing state & knows media length
         if let Some(resume_ms) = self.pending_resume_ms {
@@ -1284,6 +1505,7 @@ impl FluentPlayerApp {
             }
             OverlayAction::EnterFullscreen => self.enter_fullscreen(ctx),
             OverlayAction::ExitFullscreen => self.exit_fullscreen(ctx),
+            OverlayAction::SwitchToPlayerFullscreen => self.enter_player_fullscreen(ctx),
             OverlayAction::RestoreFromPopout => self.restore_from_popout(ctx),
         }
     }
@@ -1329,7 +1551,12 @@ impl FluentPlayerApp {
         } else {
             None
         };
-        render_seek_preview_popup(ctx, hover_ms, pos.x, top_y, tex_to_show);
+        let chapter_label = self
+            .cached_chapters
+            .iter()
+            .rfind(|c| hover_ms >= c.start_ms)
+            .map(|c| c.name.as_str());
+        render_seek_preview_popup(ctx, hover_ms, pos.x, top_y, tex_to_show, chapter_label);
     }
 }
 
@@ -1381,10 +1608,8 @@ impl eframe::App for FluentPlayerApp {
         let cur_title = self
             .current_video_path
             .as_ref()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("Chưa phát video")
-            .to_string();
+            .map(|p| clean_movie_title(p))
+            .unwrap_or_else(|| "Chưa phát video".to_string());
         let is_playing = self.player.is_playing();
         let current_ms = self.player.time_ms();
         let total_ms = self.player.length_ms();
@@ -1394,8 +1619,8 @@ impl eframe::App for FluentPlayerApp {
 
         let mut pending_hover_preview: Option<(i64, egui::Pos2, f32)> = None;
 
-        if self.fullscreen.is_active() {
-            // ---------------- BORDERLESS FULLSCREEN VIEW ----------------
+        if self.fullscreen.is_active() && !self.fullscreen_keep_player_ui {
+            // ---------------- VIDEO FULLSCREEN VIEW (Pure Cinema + Auto-Hiding HUD) ----------------
             CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::BLACK))
                 .show(ctx, |ui| {
@@ -1448,13 +1673,26 @@ impl eframe::App for FluentPlayerApp {
                 ActiveView::Landing => {
                     let recent = self.history.recent_existing_videos(3);
                     let mut land_act = None;
+                    let active_backdrop = self
+                        .library_items
+                        .iter()
+                        .filter(|it| self.ambient_backdrop_textures.contains_key(&it.norm_key))
+                        .nth(self.library_view.slide_index)
+                        .or_else(|| {
+                            self.library_items
+                                .iter()
+                                .find(|it| self.ambient_backdrop_textures.contains_key(&it.norm_key))
+                        })
+                        .and_then(|it| self.ambient_backdrop_textures.get(&it.norm_key));
+
                     CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(COLOR_BG_APP))
+                        .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
                             land_act = render_library_home(
                                 ui,
                                 &mut self.library_view,
                                 self.logo_texture.as_ref(),
+                                active_backdrop,
                                 &self.saved_folders,
                                 &self.library_items,
                                 &self.history,
@@ -1486,7 +1724,10 @@ impl eframe::App for FluentPlayerApp {
                                 .inner_margin(egui::Margin::symmetric(14, 12)),
                         )
                         .show(ctx, |ui| {
-                            // Smooth slide & fade animation for the right-side Playlist Sidebar
+                            // Smooth slide & fade + 10-second idle auto-compact for the right-side Playlist Sidebar
+                            const SIDEBAR_IDLE_SECS: f32 = 10.0;
+                            const SIDEBAR_IDLE_COMPACT_W: f32 = 260.0;
+
                             let slide_t = ctx.animate_bool_with_time(
                                 egui::Id::new("fmp_playlist_sidebar_anim"),
                                 self.is_playlist_visible,
@@ -1495,9 +1736,33 @@ impl eframe::App for FluentPlayerApp {
                             if slide_t > 0.005 {
                                 let ease = slide_t * slide_t * (3.0 - 2.0 * slide_t);
                                 let fully_open = self.is_playlist_visible && slide_t >= 0.995;
-                                let target_w = self.playlist_width.clamp(315.0, 420.0);
-                                let anim_w = (target_w * ease).max(1.0);
+                                let user_w = self.playlist_width.clamp(248.0, 420.0);
+
+                                // Auto-compact ONLY after 10 seconds of zero interaction with the sidebar
+                                let idle_elapsed = self.playlist_last_active.elapsed().as_secs_f32();
+                                let can_auto_compact = fully_open
+                                    && is_playing
+                                    && user_w > SIDEBAR_IDLE_COMPACT_W + 6.0
+                                    && !ctx.wants_keyboard_input()
+                                    && self.playlist.search_query().is_empty();
+                                let is_idle_compact =
+                                    can_auto_compact && idle_elapsed >= SIDEBAR_IDLE_SECS;
+                                if can_auto_compact && !is_idle_compact {
+                                    let wait_secs = (SIDEBAR_IDLE_SECS - idle_elapsed).max(0.05);
+                                    ctx.request_repaint_after(Duration::from_secs_f32(wait_secs));
+                                }
+
+                                let idle_t = ctx.animate_bool_with_time(
+                                    egui::Id::new("fmp_playlist_idle_compact_anim"),
+                                    is_idle_compact,
+                                    0.32,
+                                );
+                                let idle_ease = idle_t * idle_t * (3.0 - 2.0 * idle_t);
+                                let effective_w =
+                                    user_w + (SIDEBAR_IDLE_COMPACT_W - user_w) * idle_ease;
+                                let anim_w = (effective_w * ease).max(1.0);
                                 let left_margin = (12.0 * ease).round() as i8;
+                                let allow_user_resize = fully_open && idle_t <= 0.005;
 
                                 let mut panel = egui::SidePanel::right("fmp_right_playlist_panel")
                                     .frame(
@@ -1510,11 +1775,11 @@ impl eframe::App for FluentPlayerApp {
                                                 bottom: 0,
                                             }),
                                     );
-                                panel = if fully_open {
+                                panel = if allow_user_resize {
                                     panel
                                         .resizable(true)
-                                        .default_width(target_w)
-                                        .width_range(315.0..=420.0)
+                                        .default_width(user_w)
+                                        .width_range(248.0..=420.0)
                                 } else {
                                     panel.resizable(false).exact_width(anim_w)
                                 };
@@ -1532,7 +1797,7 @@ impl eframe::App for FluentPlayerApp {
                                         Some(ui.new_child(egui::UiBuilder::new().max_rect(
                                             egui::Rect::from_min_size(
                                                 clip.min,
-                                                vec2(target_w - 12.0, clip.height()),
+                                                vec2((effective_w - 12.0).max(180.0), clip.height()),
                                             ),
                                         )))
                                     };
@@ -1542,14 +1807,28 @@ impl eframe::App for FluentPlayerApp {
                                         &mut self.playlist,
                                         &self.history,
                                         &self.thumb_textures,
+                                        &mut self.playlist_density,
                                     );
                                     if self.playlist.current_group() != prev_grp {
+                                        self.playlist_last_active = Instant::now();
                                         self.queue_missing_thumbnails_for_current_group(ctx);
                                     }
                                 });
-                                if fully_open {
+
+                                // Detect any pointer hover / click / drag inside sidebar (including its resize divider)
+                                let ptr_in_sidebar = ctx.input(|i| {
+                                    i.pointer.latest_pos().is_some_and(|p| {
+                                        panel_resp.response.rect.expand2(vec2(10.0, 0.0)).contains(p)
+                                    })
+                                });
+                                let ptr_dragging = ctx.input(|i| i.pointer.any_down());
+                                if ptr_in_sidebar || sidebar_action.is_some() {
+                                    self.playlist_last_active = Instant::now();
+                                }
+                                // Only persist width when the user actively drags the resize divider
+                                if allow_user_resize && ptr_dragging && ptr_in_sidebar {
                                     self.playlist_width =
-                                        panel_resp.response.rect.width().clamp(315.0, 420.0);
+                                        panel_resp.response.rect.width().clamp(248.0, 420.0);
                                 }
                             }
 
@@ -1558,45 +1837,64 @@ impl eframe::App for FluentPlayerApp {
                                 .show_inside(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 10.0;
 
-                                    // Top Navigation Bar (Home, Folder Path, Switch Folder)
+                                    // Top Navigation Bar (Sleek Pill Home, Folder Path, Switch Folder, Playlist Toggle, Exit Player Fullscreen)
+                                    let mut toggle_pl_top = false;
+                                    let mut exit_player_fs_top = false;
+                                    let in_player_fs =
+                                        self.fullscreen.is_active() && self.fullscreen_keep_player_ui;
                                     ui.horizontal(|ui| {
-                                        let nav_style = IconButtonStyle::subtle(
-                                            COLOR_TEXT_PRIMARY,
-                                            border_subtle(),
-                                        );
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let nav_pill_style = IconButtonStyle {
+                                            fill: Color32::from_rgb(0x18, 0x18, 0x1B),
+                                            hover_fill: Color32::from_rgb(0x23, 0x23, 0x28),
+                                            stroke: egui::Stroke::new(0.75_f32, border_subtle()),
+                                            fg: COLOR_TEXT_PRIMARY,
+                                            font_px: 12.5,
+                                            icon_px: 15.0,
+                                            radius: 16,
+                                        };
                                         let r_home = icon_text_button(
                                             ui,
                                             Icon::Home,
                                             "Trang chủ",
-                                            vec2(104.0, 32.0),
-                                            nav_style,
+                                            vec2(106.0, 32.0),
+                                            nav_pill_style,
                                         )
-                                        .on_hover_text("Quay lại màn hình chính");
+                                        .on_hover_text("Quay lại Thư viện phim");
                                         if r_home.clicked() {
                                             nav_home = true;
                                         }
 
-                                        let switch_w = 128.0;
-                                        let path_max_w =
-                                            (ui.available_width() - switch_w - 16.0).max(40.0);
+                                        let ep_count = self.playlist.total_in_current_group();
+                                        let pl_label = format!("Danh sách ({ep_count})");
+                                        let pl_w = 128.0;
+                                        let switch_w = 124.0;
+                                        let fs_exit_w = if in_player_fs { 132.0 } else { 0.0 };
+                                        let path_max_w = (ui.available_width()
+                                            - switch_w
+                                            - pl_w
+                                            - fs_exit_w
+                                            - 36.0)
+                                            .max(40.0);
                                         egui::Frame::NONE
-                                            .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 8))
-                                            .corner_radius(egui::CornerRadius::same(7))
-                                            .inner_margin(egui::Margin::symmetric(10, 6))
+                                            .fill(Color32::from_rgb(0x15, 0x15, 0x18))
+                                            .stroke(egui::Stroke::new(0.75_f32, border_subtle()))
+                                            .corner_radius(egui::CornerRadius::same(16))
+                                            .inner_margin(egui::Margin::symmetric(12, 6))
                                             .show(ui, |ui| {
                                                 ui.set_max_width(path_max_w);
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
                                                     ui.add(Icon::Folder.image(
-                                                        14.0,
-                                                        Color32::from_rgb(0x88, 0x88, 0x88),
+                                                        13.5,
+                                                        Color32::from_rgb(0x88, 0x88, 0x90),
                                                     ));
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(&self.folder_label)
                                                                 .size(12.0)
                                                                 .color(Color32::from_rgb(
-                                                                    0xB0, 0xB0, 0xB0,
+                                                                    0xB6, 0xB6, 0xBE,
                                                                 )),
                                                         )
                                                         .truncate(),
@@ -1608,12 +1906,55 @@ impl eframe::App for FluentPlayerApp {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
+                                                ui.spacing_mut().item_spacing.x = 8.0;
+                                                if in_player_fs
+                                                    && icon_text_button(
+                                                        ui,
+                                                        Icon::ArrowsPointingIn,
+                                                        "Thu nhỏ (Esc)",
+                                                        vec2(fs_exit_w, 32.0),
+                                                        nav_pill_style,
+                                                    )
+                                                    .on_hover_text("Thoát toàn màn hình trình phát (Esc)")
+                                                    .clicked()
+                                                {
+                                                    exit_player_fs_top = true;
+                                                }
+                                                let pl_style = if self.is_playlist_visible {
+                                                    IconButtonStyle {
+                                                        fill: Color32::from_rgba_unmultiplied(0, 120, 212, 48),
+                                                        hover_fill: Color32::from_rgba_unmultiplied(0, 120, 212, 76),
+                                                        stroke: egui::Stroke::new(
+                                                            0.75_f32,
+                                                            Color32::from_rgba_unmultiplied(0, 120, 212, 160),
+                                                        ),
+                                                        fg: Color32::WHITE,
+                                                        font_px: 12.0,
+                                                        icon_px: 14.5,
+                                                        radius: 16,
+                                                    }
+                                                } else {
+                                                    nav_pill_style
+                                                };
+                                                if icon_text_button(
+                                                    ui,
+                                                    Icon::QueueList,
+                                                    &pl_label,
+                                                    vec2(pl_w, 32.0),
+                                                    pl_style,
+                                                )
+                                                .on_hover_text("Ẩn/Hiện danh sách tập (Phím B)")
+                                                .clicked()
+                                                {
+                                                    toggle_pl_top = true;
+                                                }
+
                                                 let r_sw = icon_text_button(
                                                     ui,
                                                     Icon::FolderOpen,
                                                     "Đổi thư mục",
                                                     vec2(switch_w, 32.0),
-                                                    nav_style,
+                                                    nav_pill_style,
                                                 );
                                                 if r_sw.clicked() {
                                                     nav_switch_folder = true;
@@ -1621,9 +1962,18 @@ impl eframe::App for FluentPlayerApp {
                                             },
                                         );
                                     });
+                                    if toggle_pl_top {
+                                        self.is_playlist_visible = !self.is_playlist_visible;
+                                        if self.is_playlist_visible {
+                                            self.playlist_last_active = Instant::now();
+                                        }
+                                    }
+                                    if exit_player_fs_top {
+                                        self.exit_fullscreen(ctx);
+                                    }
 
-                                    // Reserve bottom height for 3-row Minimalist PlayerControlsBar (`104 px`)
-                                    let controls_h = 104.0f32;
+                                    // Reserve bottom height for 3-row Minimalist PlayerControlsBar (`108 px`)
+                                    let controls_h = 108.0f32;
                                     let video_h =
                                         (ui.available_height() - controls_h - 10.0).max(220.0);
                                     let video_size = vec2(ui.available_width(), video_h);
@@ -1641,15 +1991,38 @@ impl eframe::App for FluentPlayerApp {
                                     } else {
                                         let (video_rect, v_resp) =
                                             ui.allocate_exact_size(video_size, Sense::click());
+                                        // Cinema stage container with subtle hairline border
+                                        ui.painter().rect_filled(
+                                            video_rect,
+                                            egui::CornerRadius::same(14),
+                                            Color32::BLACK,
+                                        );
                                         draw_aspect_fitted_video(
                                             ui,
-                                            video_rect,
+                                            video_rect.shrink(1.0),
                                             self.video_texture.as_ref(),
                                             self.video_aspect,
+                                        );
+                                        ui.painter().rect_stroke(
+                                            video_rect,
+                                            egui::CornerRadius::same(14),
+                                            egui::Stroke::new(0.75_f32, border_subtle()),
+                                            egui::StrokeKind::Inside,
                                         );
 
                                         if v_resp.double_clicked() && !self.modals.any_open() {
                                             toggle_fs_dbl = true;
+                                        }
+                                        // Scroll wheel over video adjusts volume cleanly
+                                        if v_resp.hovered() && !self.modals.any_open() {
+                                            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                                            if wheel.abs() > 0.5 {
+                                                self.player.change_volume_relative(if wheel > 0.0 {
+                                                    5
+                                                } else {
+                                                    -5
+                                                });
+                                            }
                                         }
 
                                         let allow_hover = self.main_overlay.update_frame(
@@ -1676,6 +2049,19 @@ impl eframe::App for FluentPlayerApp {
                                     // Bottom Controls Bar
                                     let allow_bar_popups =
                                         window_focused && !self.modals.any_open();
+                                    let chapter_pcts: Vec<f32> = if total_ms > 0 {
+                                        self.cached_chapters
+                                            .iter()
+                                            .map(|c| {
+                                                (c.start_ms as f32 / total_ms as f32).clamp(0.0, 1.0)
+                                            })
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let active_sub_id = self.player.current_subtitle_track();
+                                    let active_aud_id = self.player.current_audio_track();
+                                    let sub_delay_ms = self.player.subtitle_delay_ms();
                                     let ctrl_res = self.controls_state.render(
                                         ui,
                                         &ControlsBarProps {
@@ -1688,6 +2074,12 @@ impl eframe::App for FluentPlayerApp {
                                             speed,
                                             is_playlist_visible: self.is_playlist_visible,
                                             allow_hover_popups: allow_bar_popups,
+                                            subtitle_tracks: &self.cached_sub_tracks,
+                                            active_subtitle_id: active_sub_id,
+                                            audio_tracks: &self.cached_audio_tracks,
+                                            active_audio_id: active_aud_id,
+                                            subtitle_delay_ms: sub_delay_ms,
+                                            chapter_pcts: &chapter_pcts,
                                         },
                                     );
                                     controls_action = ctrl_res.action;
@@ -1698,6 +2090,7 @@ impl eframe::App for FluentPlayerApp {
                         });
 
                     if nav_home {
+                        self.exit_fullscreen(ctx);
                         self.show_landing_page(ctx);
                     }
                     if nav_switch_folder {
@@ -1730,10 +2123,29 @@ impl eframe::App for FluentPlayerApp {
                                 self.player.toggle_mute();
                             }
                             ControlsAction::SpeedChanged(spd) => self.player.set_rate(spd),
+                            ControlsAction::SelectSubtitleTrack(id) => {
+                                self.player.set_subtitle_track(id);
+                            }
+                            ControlsAction::SelectAudioTrack(id) => {
+                                self.player.set_audio_track(id);
+                            }
+                            ControlsAction::LoadExternalSubtitle => {
+                                self.open_subtitle_dialog();
+                            }
+                            ControlsAction::AdjustSubtitleDelayMs(delta) => {
+                                let cur = self.player.subtitle_delay_ms();
+                                self.player.set_subtitle_delay_ms(cur + delta);
+                            }
+                            ControlsAction::ResetSubtitleDelay => {
+                                self.player.set_subtitle_delay_ms(0);
+                            }
                             ControlsAction::EnterFullscreen => self.enter_fullscreen(ctx),
                             ControlsAction::OpenPopout => self.open_popout(ctx),
                             ControlsAction::TogglePlaylist => {
                                 self.is_playlist_visible = !self.is_playlist_visible;
+                                if self.is_playlist_visible {
+                                    self.playlist_last_active = Instant::now();
+                                }
                             }
                         }
                     }
@@ -1863,30 +2275,12 @@ impl eframe::App for FluentPlayerApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_user_settings();
         self.flush_current_progress();
+        self.folder_watcher.stop();
         self.preview_manager.stop();
         self.thumb_worker.stop();
         self.player.release_media();
         self.history.sync_all_and_close(true);
     }
-}
-
-fn clean_movie_title(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| path.file_name().and_then(|s| s.to_str()))
-        .unwrap_or("Video")
-        .to_string()
-}
-
-fn load_image_texture(ctx: &Context, name: &str, path: &Path) -> Option<TextureHandle> {
-    if !path.is_file() {
-        return None;
-    }
-    let dyn_img = image::open(path).ok()?;
-    let rgba = dyn_img.into_rgba8();
-    let (w, h) = rgba.dimensions();
-    let color_img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
-    Some(ctx.load_texture(name.to_string(), color_img, TextureOptions::LINEAR))
 }

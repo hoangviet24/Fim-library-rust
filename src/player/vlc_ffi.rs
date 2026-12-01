@@ -47,6 +47,22 @@ pub struct LibVlcVideoTrack {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct LibVlcTrackDescription {
+    pub i_id: c_int,
+    pub psz_name: *const c_char,
+    pub p_next: *mut LibVlcTrackDescription,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct LibVlcChapterDescription {
+    pub i_time_offset: i64,
+    pub i_duration: i64,
+    pub psz_name: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct LibVlcMediaTrack {
     pub i_codec: u32,
     pub i_original_fourcc: u32,
@@ -115,6 +131,45 @@ pub struct VlcApi {
     pub audio_set_volume:
         unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, i_volume: c_int) -> c_int,
     pub audio_set_mute: unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, status: c_int),
+    pub audio_get_track_description: Option<
+        unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> *mut LibVlcTrackDescription,
+    >,
+    pub audio_get_track:
+        Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> c_int>,
+    pub audio_set_track:
+        Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, i_track: c_int) -> c_int>,
+
+    pub video_get_spu_description: Option<
+        unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> *mut LibVlcTrackDescription,
+    >,
+    pub video_get_spu:
+        Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> c_int>,
+    pub video_set_spu:
+        Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, i_spu: c_int) -> c_int>,
+    pub video_get_spu_delay:
+        Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> i64>,
+    pub video_set_spu_delay:
+        Option<unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, i_delay: i64) -> c_int>,
+    pub track_description_list_release:
+        Option<unsafe extern "C" fn(p_track_description: *mut LibVlcTrackDescription)>,
+    pub player_add_slave: Option<
+        unsafe extern "C" fn(
+            p_mi: *mut libvlc_media_player_t,
+            i_type: c_uint,
+            psz_uri: *const c_char,
+            b_select: bool,
+        ) -> c_int,
+    >,
+    pub player_get_full_chapter_descriptions: Option<
+        unsafe extern "C" fn(
+            p_mi: *mut libvlc_media_player_t,
+            i_chapters_of_title: c_int,
+            pp_chapters: *mut *mut *mut LibVlcChapterDescription,
+        ) -> c_int,
+    >,
+    pub chapter_descriptions_release: Option<
+        unsafe extern "C" fn(p_chapters: *mut *mut LibVlcChapterDescription, i_count: c_uint),
+    >,
 
     pub video_set_mouse_input: unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, on: c_uint),
     pub video_set_key_input: unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, on: c_uint),
@@ -275,6 +330,27 @@ impl VlcApi {
 
                 audio_set_volume: req_sym(h_vlc, b"libvlc_audio_set_volume\0")?,
                 audio_set_mute: req_sym(h_vlc, b"libvlc_audio_set_mute\0")?,
+                audio_get_track_description: opt_sym(h_vlc, b"libvlc_audio_get_track_description\0"),
+                audio_get_track: opt_sym(h_vlc, b"libvlc_audio_get_track\0"),
+                audio_set_track: opt_sym(h_vlc, b"libvlc_audio_set_track\0"),
+                video_get_spu_description: opt_sym(h_vlc, b"libvlc_video_get_spu_description\0"),
+                video_get_spu: opt_sym(h_vlc, b"libvlc_video_get_spu\0"),
+                video_set_spu: opt_sym(h_vlc, b"libvlc_video_set_spu\0"),
+                video_get_spu_delay: opt_sym(h_vlc, b"libvlc_video_get_spu_delay\0"),
+                video_set_spu_delay: opt_sym(h_vlc, b"libvlc_video_set_spu_delay\0"),
+                track_description_list_release: opt_sym(
+                    h_vlc,
+                    b"libvlc_track_description_list_release\0",
+                ),
+                player_add_slave: opt_sym(h_vlc, b"libvlc_media_player_add_slave\0"),
+                player_get_full_chapter_descriptions: opt_sym(
+                    h_vlc,
+                    b"libvlc_media_player_get_full_chapter_descriptions\0",
+                ),
+                chapter_descriptions_release: opt_sym(
+                    h_vlc,
+                    b"libvlc_chapter_descriptions_release\0",
+                ),
 
                 video_set_mouse_input: req_sym(h_vlc, b"libvlc_video_set_mouse_input\0")?,
                 video_set_key_input: req_sym(h_vlc, b"libvlc_video_set_key_input\0")?,

@@ -79,6 +79,55 @@ unsafe extern "C" fn thumb_unlock(
 
 unsafe extern "C" fn thumb_display(_opaque: *mut c_void, _picture: *mut c_void) {}
 
+/// Zero-cost lazy self-heal: if a currently playing video has a missing or black cached thumbnail,
+/// save a crisp resized JPEG directly from a vivid live playback frame (`frame_visual_score >= 34.0`).
+pub fn save_live_frame_thumbnail(
+    video_path: &Path,
+    cache_dir: &Path,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<PathBuf> {
+    if width < 16 || height < 16 || rgba.len() < width.saturating_mul(height).saturating_mul(4) {
+        return None;
+    }
+    if frame_visual_score(rgba) < 34.0 {
+        return None;
+    }
+    let out_path = get_safe_thumbnail_path(video_path, cache_dir).ok()?;
+    let img: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(
+        width as u32,
+        height as u32,
+        rgba[..width * height * 4].to_vec(),
+    )?;
+    let dyn_img = image::DynamicImage::ImageRgba8(img);
+    let resized = dyn_img.resize(640, 360, image::imageops::FilterType::Triangle);
+    let rgb = resized.to_rgb8();
+    let (rw, rh) = rgb.dimensions();
+
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_path = out_path.with_extension("jpg.live.tmp");
+    let write_ok = (|| -> Result<(), String> {
+        let f = File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut bw = BufWriter::new(f);
+        let mut enc = JpegEncoder::new_with_quality(&mut bw, 88);
+        enc.encode(rgb.as_raw(), rw, rh, ColorType::Rgb8.into())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if write_ok.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    if fs::rename(&tmp_path, &out_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    Some(out_path)
+}
+
 /// Visual quality score for a decoded RGBA frame (`0.0` = unusable black/uniform/solid color,
 /// higher = richer luminance & color detail).
 pub fn frame_visual_score(rgba: &[u8]) -> f32 {

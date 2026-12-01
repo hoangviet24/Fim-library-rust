@@ -74,6 +74,18 @@ foreach ($vlcFile in @("libvlc.dll", "libvlccore.dll", "COPYING.txt", "AUTHORS.t
     }
 }
 Copy-Item -Path (Join-Path $VlcSrc "plugins") -Destination (Join-Path $DestVlc "plugins") -Recurse -Force
+# Prune unused VLC plugin categories (Qt GUI, streaming server, visualizers, Lua, DVB/discovery)
+# while preserving 100% of codecs, demuxers, subtitles, audio/video outputs, and chapter parsers.
+$PrunePluginDirs = @(
+    "gui", "access_output", "stream_out", "visualization",
+    "services_discovery", "mux", "control", "lua", "video_splitter", "keystore"
+)
+foreach ($pDir in $PrunePluginDirs) {
+    $target = Join-Path (Join-Path $DestVlc "plugins") $pDir
+    if (Test-Path $target) {
+        Remove-Item -Path $target -Recurse -Force
+    }
+}
 
 # 2. Generate SHA-256 runtime integrity_manifest.json
 $ManifestFiles = [ordered]@{}

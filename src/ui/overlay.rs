@@ -8,7 +8,8 @@ use egui::{
 use crate::ui::icons::{paint_icon_with_text, Icon};
 use crate::ui::marquee::MarqueeState;
 use crate::ui::theme::{
-    circle_accent_button, clickable_seek_slider, clickable_volume_slider, COLOR_ACCENT,
+    circle_accent_button, clickable_seek_slider, clickable_volume_slider, paint_vertical_gradient,
+    COLOR_ACCENT,
 };
 use crate::utils::format_time_ms;
 
@@ -30,6 +31,7 @@ pub enum OverlayAction {
     ToggleMute,
     EnterFullscreen,
     ExitFullscreen,
+    SwitchToPlayerFullscreen,
     RestoreFromPopout,
 }
 
@@ -177,7 +179,16 @@ impl OverlayController {
         volume: i32,
         is_muted: bool,
     ) -> (Option<OverlayAction>, Option<(i64, Pos2, f32)>) {
-        if !self.visible {
+        let fade_id = egui::Id::new((
+            "fmp_overlay_fade",
+            match mode {
+                OverlayMode::Main => 0u8,
+                OverlayMode::Fullscreen => 1u8,
+                OverlayMode::Popout => 2u8,
+            },
+        ));
+        let alpha_t = ui.ctx().animate_bool_with_time(fade_id, self.visible, 0.16);
+        if alpha_t <= 0.01 {
             return (None, None);
         }
 
@@ -186,24 +197,76 @@ impl OverlayController {
 
         // Touch activity timer if user interacts with overlay buttons
         let pad = match mode {
-            OverlayMode::Fullscreen => vec2(38.0, 28.0),
+            OverlayMode::Fullscreen => vec2(38.0, 26.0),
             OverlayMode::Popout => vec2(12.0, 10.0),
-            OverlayMode::Main => vec2(18.0, 16.0),
+            OverlayMode::Main => vec2(16.0, 14.0),
         };
         let inner_rect = video_rect.shrink2(pad);
         if inner_rect.width() < 80.0 || inner_rect.height() < 60.0 {
             return (None, None);
         }
 
+        let mut ov_ui = ui.new_child(egui::UiBuilder::new().max_rect(video_rect));
+        ov_ui.multiply_opacity(alpha_t);
+        let ui = &mut ov_ui;
+
+        // Smooth GPU-interpolated top & bottom cinematic vignettes in Fullscreen
+        if mode == OverlayMode::Fullscreen {
+            let top_vig = Rect::from_min_max(
+                video_rect.min,
+                pos2(video_rect.right(), video_rect.top() + 110.0),
+            );
+            paint_vertical_gradient(
+                ui.painter(),
+                top_vig,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 195),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 0),
+            );
+            let bot_vig = Rect::from_min_max(
+                pos2(video_rect.left(), video_rect.bottom() - 140.0),
+                video_rect.max,
+            );
+            paint_vertical_gradient(
+                ui.painter(),
+                bot_vig,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 0),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 215),
+            );
+        }
+
         // Top Bar
         match mode {
             OverlayMode::Main => {
-                let btn_size = vec2(128.0, 32.0);
+                // Sleek compact circular Fullscreen icon button in top-right corner on hover
+                let btn_size = vec2(36.0, 36.0);
                 let btn_rect = Rect::from_min_size(
                     pos2(inner_rect.right() - btn_size.x, inner_rect.top()),
                     btn_size,
                 );
-                if pill_overlay_button(ui, btn_rect, Some(Icon::ArrowsPointingOut), "Toàn màn hình", 12.0) {
+                let resp = ui.interact(btn_rect, ui.id().with("fmp_main_fs_btn"), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let bg = if resp.hovered() {
+                    COLOR_ACCENT
+                } else {
+                    Color32::from_rgba_unmultiplied(16, 16, 18, 185)
+                };
+                ui.painter().circle_filled(btn_rect.center(), 18.0, bg);
+                ui.painter().circle_stroke(
+                    btn_rect.center(),
+                    18.0,
+                    Stroke::new(
+                        0.75_f32,
+                        if resp.hovered() {
+                            COLOR_ACCENT
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                        },
+                    ),
+                );
+                Icon::ArrowsPointingOut.paint(ui, btn_rect.center(), 16.0, Color32::WHITE);
+                if resp.on_hover_text("Toàn màn hình (F / Đúp chuột)").clicked() {
                     self.last_activity = Instant::now();
                     action = Some(OverlayAction::EnterFullscreen);
                 }
@@ -220,23 +283,33 @@ impl OverlayController {
                     action = Some(OverlayAction::ExitFullscreen);
                 }
 
-                let pill_max_w = (exit_rect.left() - inner_rect.left() - 20.0).clamp(160.0, 620.0);
+                let pl_w = 148.0;
+                let pl_rect = Rect::from_min_size(
+                    pos2(exit_rect.left() - pl_w - 10.0, inner_rect.top()),
+                    vec2(pl_w, top_h),
+                );
+                if pill_overlay_button(ui, pl_rect, Some(Icon::QueueList), "Danh sách (Shift+F)", 12.0) {
+                    self.last_activity = Instant::now();
+                    action = Some(OverlayAction::SwitchToPlayerFullscreen);
+                }
+
+                let pill_max_w = (pl_rect.left() - inner_rect.left() - 20.0).clamp(140.0, 560.0);
                 let pill_rect =
                     Rect::from_min_size(inner_rect.min, vec2(pill_max_w, top_h));
                 ui.painter().rect_filled(
                     pill_rect,
-                    CornerRadius::same(8),
-                    Color32::from_rgba_unmultiplied(15, 15, 15, 218),
+                    CornerRadius::same(19),
+                    Color32::from_rgba_unmultiplied(16, 16, 18, 180),
                 );
                 ui.painter().rect_stroke(
                     pill_rect,
-                    CornerRadius::same(8),
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 40)),
+                    CornerRadius::same(19),
+                    Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
                     StrokeKind::Inside,
                 );
                 let mut pill_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(pill_rect.shrink2(vec2(12.0, 6.0)))
+                        .max_rect(pill_rect.shrink2(vec2(14.0, 6.0)))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 pill_ui.add(Icon::Film.image(16.0, Color32::WHITE));
@@ -367,13 +440,13 @@ impl OverlayController {
             );
             ui.painter().rect_filled(
                 bot_rect,
-                CornerRadius::same(12),
-                Color32::from_rgba_unmultiplied(15, 15, 15, 226),
+                CornerRadius::same(16),
+                Color32::from_rgba_unmultiplied(16, 16, 18, 210),
             );
             ui.painter().rect_stroke(
                 bot_rect,
-                CornerRadius::same(12),
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
+                CornerRadius::same(16),
+                Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
                 StrokeKind::Inside,
             );
 
@@ -480,18 +553,19 @@ fn pill_overlay_button(
     let bg = if resp.hovered() {
         COLOR_ACCENT
     } else {
-        Color32::from_rgba_unmultiplied(18, 18, 18, 218)
+        Color32::from_rgba_unmultiplied(16, 16, 18, 195)
     };
     let border = if resp.hovered() {
         COLOR_ACCENT
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 58)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    let rad = (rect.height() * 0.5).min(19.0) as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(rad), bg);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0_f32, border),
+        CornerRadius::same(rad),
+        Stroke::new(0.75_f32, border),
         StrokeKind::Inside,
     );
     match icon {
@@ -531,19 +605,19 @@ fn dark_circle_btn(
     let bg = if resp.hovered() {
         COLOR_ACCENT
     } else {
-        Color32::from_rgba_unmultiplied(20, 20, 20, 218)
+        Color32::from_rgba_unmultiplied(16, 16, 18, 185)
     };
     let border = if resp.hovered() {
         COLOR_ACCENT
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 64)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
     };
     let r = (size.y * 0.5) as u8;
     ui.painter().rect_filled(rect, CornerRadius::same(r), bg);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(r),
-        Stroke::new(1.0_f32, border),
+        Stroke::new(0.75_f32, border),
         StrokeKind::Inside,
     );
     let icon_px = if label.is_empty() {

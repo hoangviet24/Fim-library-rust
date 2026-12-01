@@ -1,3 +1,7 @@
+pub mod series;
+
+pub use series::{group_indices_by_series, parse_series_info, ParsedSeriesInfo};
+
 use std::path::{Path, PathBuf};
 
 use crate::config::VALID_VIDEO_EXTENSIONS;

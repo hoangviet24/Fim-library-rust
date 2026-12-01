@@ -231,6 +231,7 @@ pub struct FluentPlayerApp {
     current_segments: EpisodeSegments,
     segment_worker: SegmentAnalysisWorker,
     segment_analysis_queued: bool,
+    op_quick_skipped_for: Option<String>,
     next_prompt_dismissed_for: Option<String>,
     last_track_poll: Instant,
     media_key_prev_down: [bool; 4],
@@ -361,6 +362,7 @@ impl FluentPlayerApp {
             current_segments: EpisodeSegments::default(),
             segment_worker,
             segment_analysis_queued: false,
+            op_quick_skipped_for: None,
             next_prompt_dismissed_for: None,
             last_track_poll: Instant::now() - Duration::from_secs(5),
             media_key_prev_down: [false; 4],
@@ -748,6 +750,7 @@ impl FluentPlayerApp {
         self.cached_chapters.clear();
         self.segment_worker.cancel_pending();
         self.segment_analysis_queued = false;
+        self.op_quick_skipped_for = None;
         self.next_prompt_dismissed_for = None;
         self.current_segments = self
             .history
@@ -1239,7 +1242,15 @@ impl FluentPlayerApp {
                         self.flush_current_progress();
                     }
                 }
-                KeyCmd::Seek(s) => self.seek_relative(s, window_focused),
+                KeyCmd::Seek(s) => {
+                    if s >= 80.0 && self.player.time_ms() < 360_000 {
+                        self.op_quick_skipped_for = self
+                            .current_video_path
+                            .as_ref()
+                            .map(|p| normalize_path_key(p));
+                    }
+                    self.seek_relative(s, window_focused);
+                }
                 KeyCmd::Vol(d) => self.player.change_volume_relative(d),
                 KeyCmd::Mute => {
                     self.player.toggle_mute();
@@ -1659,6 +1670,10 @@ impl FluentPlayerApp {
             .current_video_path
             .as_ref()
             .map(|p| normalize_path_key(p));
+        let is_quick_op = matches!(prompt, SegmentPrompt::QuickSkipOpening { .. });
+        if is_quick_op && self.op_quick_skipped_for == cur_key {
+            return;
+        }
         let is_next_card = matches!(
             prompt,
             SegmentPrompt::NextEpisodeAtEnding | SegmentPrompt::NextEpisodeNearEnd
@@ -1682,6 +1697,9 @@ impl FluentPlayerApp {
         ) {
             match act {
                 SegmentPromptAction::SkipToMs(target) => {
+                    if is_quick_op {
+                        self.op_quick_skipped_for = cur_key;
+                    }
                     self.player.set_time_ms(target);
                 }
                 SegmentPromptAction::PlayNextEpisode => {

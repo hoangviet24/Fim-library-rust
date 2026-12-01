@@ -100,8 +100,8 @@ impl EpisodeSegments {
 
         // 4. Smart HUD-hover fallback for `.mp4` files without chapters / before fingerprint completes
         if hud_visible && total_ms > 240_000 {
-            // Opening zone (first 6 minutes)
-            if self.op_start_ms.is_none() && current_ms < 360_000 {
+            // Opening zone (first 4 minutes, auto-hides once skipped or after 4:00)
+            if self.op_start_ms.is_none() && current_ms < 240_000 {
                 return SegmentPrompt::QuickSkipOpening {
                     target_ms: (current_ms + 85_000).min(total_ms - 5_000),
                 };

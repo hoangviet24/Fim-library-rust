@@ -673,7 +673,8 @@ impl HistoryDatabase {
         })
     }
 
-    /// Load cached Opening/Ending timestamps `(op_start, op_end, ed_start, ed_end)` for an episode.
+    /// Load cached Opening/Ending timestamps `(op_start, op_end, ed_start, ed_end)` for an episode,
+    /// refreshing `updated_at` so actively rewatched episodes are never expired by retention cleanup.
     pub fn load_episode_segments(
         &self,
         file_path: &Path,
@@ -692,7 +693,32 @@ impl HistoryDatabase {
             )
             .optional()
             .map_err(|e| format!("Lỗi đọc episode_segments: {e}"))?;
+        if row.is_some() {
+            let now = unix_now_secs();
+            let _ = conn.execute(
+                "UPDATE episode_segments SET updated_at = ?1 WHERE norm_path = ?2;",
+                params![now, norm_p],
+            );
+        }
         Ok(row)
+    }
+
+    /// Delete stale `episode_segments` records older than `max_age_days` and checkpoint WAL.
+    pub fn prune_expired_segments(&self, max_age_days: u64) -> Result<usize, String> {
+        let cutoff = unix_now_secs() - (max_age_days as f64) * 86_400.0;
+        let removed = self.with_immediate_tx(|tx| {
+            let n = tx.execute(
+                "DELETE FROM episode_segments WHERE updated_at < ?1;",
+                params![cutoff],
+            )?;
+            Ok(n)
+        })?;
+        if let Ok(guard) = self.conn.lock() {
+            if let Some(conn) = guard.as_ref() {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        }
+        Ok(removed)
     }
 
     pub fn reconcile_missing_files(&self) -> Result<Vec<PathBuf>, String> {

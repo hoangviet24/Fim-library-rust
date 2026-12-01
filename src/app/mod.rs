@@ -23,7 +23,8 @@ use crate::config::{
 use crate::database::HistoryDatabase;
 use crate::filesystem::{
     open_in_explorer_safely, register_windows_open_with, safe_delete_file, safe_rename_file,
-    spawn_single_instance_listener, try_forward_to_running_instance, FolderWatcher, IpcEvent,
+    spawn_background_housekeeper, spawn_single_instance_listener,
+    try_forward_to_running_instance, FolderWatcher, IpcEvent,
 };
 use crate::history::HistoryService;
 use crate::library::VideoLibrary;
@@ -412,6 +413,14 @@ impl FluentPlayerApp {
             app.rescan_saved_library(&ctx);
         }
 
+        // Launch quiet background housekeeper 5s after startup (temp WAVs, 60d/150MB LRU thumbs, 90d segments)
+        let active_paths: Vec<PathBuf> = app.library_items.iter().map(|it| it.path.clone()).collect();
+        spawn_background_housekeeper(
+            app.config.thumb_cache_dir.clone(),
+            active_paths,
+            app.history.db_handle(),
+        );
+
         // Non-blocking background check for newer GitHub Releases (silent if offline)
         let ctx_upd = ctx.clone();
         app.updater
@@ -520,12 +529,27 @@ impl FluentPlayerApp {
                         self.current_segments = ch_seg;
                     }
                 }
-                // Tier 2: Background offline cross-episode audio fingerprinting if no chapters found
-                if !self.current_segments.has_any() && !self.segment_analysis_queued && total_ms >= 180_000 {
-                    if let Some(sibling) = self.playlist.next_episode().or_else(|| self.playlist.prev_episode()) {
-                        if sibling != *cur_path && sibling.is_file() {
+                // Tier 2: Parallel offline cross-episode audio fingerprinting for current episode OR quiet pre-scan of next episode!
+                if !self.segment_analysis_queued && total_ms >= 180_000 {
+                    if !self.current_segments.has_any() {
+                        if let Some(sibling) =
+                            self.playlist.next_episode().or_else(|| self.playlist.prev_episode())
+                        {
+                            if sibling != *cur_path && sibling.is_file() {
+                                self.segment_analysis_queued = true;
+                                self.segment_worker
+                                    .request_analysis(cur_path.clone(), sibling, total_ms);
+                            }
+                        }
+                    } else if let Some(next_ep) = self.playlist.next_episode() {
+                        // Current episode already cached -> quietly pre-scan the NEXT episode so it opens in 0ms!
+                        if next_ep != *cur_path
+                            && next_ep.is_file()
+                            && self.history.load_episode_segments(&next_ep).is_none()
+                        {
                             self.segment_analysis_queued = true;
-                            self.segment_worker.request_analysis(cur_path.clone(), sibling, total_ms);
+                            self.segment_worker
+                                .request_analysis(next_ep, cur_path.clone(), total_ms);
                         }
                     }
                 }
@@ -1340,22 +1364,48 @@ impl FluentPlayerApp {
             }
         }
 
-        // 2b. Completed offline OP/ED audio fingerprint analysis (caches BOTH current & sibling episode!)
+        // 2b. Completed offline OP/ED audio fingerprint analysis (merges OP + ED, caches BOTH current & sibling!)
         while let Some(seg_ev) = self.segment_worker.poll() {
+            let mut merged = self
+                .history
+                .load_episode_segments(&seg_ev.video_path)
+                .map(EpisodeSegments::from_tuple)
+                .unwrap_or_default();
+            if seg_ev.segments.op_start_ms.is_some() {
+                merged.op_start_ms = seg_ev.segments.op_start_ms;
+                merged.op_end_ms = seg_ev.segments.op_end_ms;
+            }
+            if seg_ev.segments.ed_start_ms.is_some() {
+                merged.ed_start_ms = seg_ev.segments.ed_start_ms;
+                merged.ed_end_ms = seg_ev.segments.ed_end_ms;
+            }
             self.history.save_episode_segments(
                 &seg_ev.video_path,
-                seg_ev.segments.op_start_ms,
-                seg_ev.segments.op_end_ms,
-                seg_ev.segments.ed_start_ms,
-                seg_ev.segments.ed_end_ms,
+                merged.op_start_ms,
+                merged.op_end_ms,
+                merged.ed_start_ms,
+                merged.ed_end_ms,
             );
             if let (Some(sib_p), Some(sib_seg)) = (&seg_ev.sibling_path, &seg_ev.sibling_segments) {
+                let mut sib_merged = self
+                    .history
+                    .load_episode_segments(sib_p)
+                    .map(EpisodeSegments::from_tuple)
+                    .unwrap_or_default();
+                if sib_seg.op_start_ms.is_some() {
+                    sib_merged.op_start_ms = sib_seg.op_start_ms;
+                    sib_merged.op_end_ms = sib_seg.op_end_ms;
+                }
+                if sib_seg.ed_start_ms.is_some() {
+                    sib_merged.ed_start_ms = sib_seg.ed_start_ms;
+                    sib_merged.ed_end_ms = sib_seg.ed_end_ms;
+                }
                 self.history.save_episode_segments(
                     sib_p,
-                    sib_seg.op_start_ms,
-                    sib_seg.op_end_ms,
-                    sib_seg.ed_start_ms,
-                    sib_seg.ed_end_ms,
+                    sib_merged.op_start_ms,
+                    sib_merged.op_end_ms,
+                    sib_merged.ed_start_ms,
+                    sib_merged.ed_end_ms,
                 );
             }
             if self
@@ -1363,7 +1413,7 @@ impl FluentPlayerApp {
                 .as_ref()
                 .is_some_and(|p| normalize_path_key(p) == normalize_path_key(&seg_ev.video_path))
             {
-                self.current_segments = seg_ev.segments;
+                self.current_segments = merged;
             }
         }
 

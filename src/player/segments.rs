@@ -208,15 +208,14 @@ pub fn compute_audio_fingerprint(samples_8khz: &[i16]) -> Vec<[f32; 8]> {
         let slice = &samples_8khz[f * FRAME..(f + 1) * FRAME];
         let mut feat = [0.0_f32; 8];
 
-        // Subsample every 4th sample (2000 pts/sec) for ultra-fast Goertzel energy per band
-        let step = 4usize;
-        let eff_sr = SR / step as f32;
+        // Analyze a contiguous 2000-sample (250ms) center slice at full 8 kHz (zero Nyquist aliasing up to 4 kHz!)
+        let sub = &slice[3000..5000];
         for (b_idx, &freq) in BANDS.iter().enumerate() {
-            let omega = 2.0 * std::f32::consts::PI * (freq / eff_sr);
+            let omega = 2.0 * std::f32::consts::PI * (freq / SR);
             let coeff = 2.0 * omega.cos();
             let mut s1 = 0.0_f32;
             let mut s2 = 0.0_f32;
-            for &sample in slice.iter().step_by(step) {
+            for &sample in sub {
                 let x = sample as f32 / 32768.0;
                 let s0 = x + coeff * s1 - s2;
                 s2 = s1;
@@ -226,14 +225,14 @@ pub fn compute_audio_fingerprint(samples_8khz: &[i16]) -> Vec<[f32; 8]> {
             feat[b_idx] = (1.0 + power).ln();
         }
 
-        // Feature 7: Zero-crossing rate (captures percussive/vocal texture)
+        // Feature 7: Zero-crossing rate on the 250ms slice (captures percussive/vocal texture)
         let mut zcr = 0u32;
-        for w in slice.windows(2) {
+        for w in sub.windows(2) {
             if (w[0] >= 0) != (w[1] >= 0) {
                 zcr += 1;
             }
         }
-        feat[7] = (zcr as f32 / FRAME as f32) * 8.0;
+        feat[7] = (zcr as f32 / sub.len() as f32) * 8.0;
 
         // Mean-center (Pearson correlation) then L2-normalize so uncorrelated BGM averages ~0.0
         let mean = feat.iter().sum::<f32>() / 8.0;
@@ -358,23 +357,29 @@ pub struct SegmentEvent {
     pub sibling_segments: Option<EpisodeSegments>,
 }
 
-/// Fast non-realtime (~100x speed!) headless 8 kHz mono PCM extraction via libVLC `sout` WAV dump.
-/// Decodes 9 minutes of audio in ~1–2 seconds for ANY format libVLC supports (`.mp4`, `.mkv`, `.webm`, `.avi`).
+/// Fast non-realtime (~100x speed!) headless 8 kHz mono PCM extraction via libVLC `sout` WAV dump
+/// using a reusable `libvlc_instance_t` (eliminates repeated plugin-load overhead).
 fn extract_audio_window_8khz(
     api: &'static VlcApi,
+    inst: *mut crate::player::vlc_ffi::libvlc_instance_t,
     video_path: &Path,
     start_ms: i64,
     window_secs: usize,
+    tag: &str,
     cancel_flag: &AtomicU64,
     gen_id: u64,
 ) -> Option<Vec<i16>> {
+    if inst.is_null() {
+        return None;
+    }
     let add_opt = api.media_add_option?;
     let c_path = CString::new(video_path.to_string_lossy().as_ref()).ok()?;
 
     let tmp_wav = std::env::temp_dir().join(format!(
-        "fmp_seg_{}_{}_{}.wav",
+        "fmp_seg_{}_{}_{}_{}.wav",
         std::process::id(),
         gen_id,
+        tag,
         start_ms
     ));
     let _ = std::fs::remove_file(&tmp_wav);
@@ -397,6 +402,51 @@ fn extract_audio_window_8khz(
         sout_opt,
     ];
 
+    unsafe {
+        let media = (api.media_new_path)(inst, c_path.as_ptr());
+        if media.is_null() {
+            return None;
+        }
+        for o in &opts {
+            if let Ok(co) = CString::new(o.as_str()) {
+                add_opt(media, co.as_ptr());
+            }
+        }
+        let player = (api.player_new)(inst);
+        if player.is_null() {
+            (api.media_release)(media);
+            return None;
+        }
+        (api.player_set_media)(player, media);
+        (api.media_release)(media);
+
+        if (api.player_play)(player) == 0 {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline && cancel_flag.load(Ordering::Acquire) == gen_id {
+                let st = (api.player_get_state)(player);
+                if st == 6 || st == 7 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        (api.player_stop)(player);
+        (api.player_release)(player);
+    }
+
+    let pcm = parse_wav_s16le(&tmp_wav);
+    let _ = std::fs::remove_file(&tmp_wav);
+
+    if cancel_flag.load(Ordering::Acquire) != gen_id {
+        return None;
+    }
+    pcm.filter(|v| v.len() >= 8000 * 30)
+}
+
+fn create_headless_audio_instance(
+    api: &'static VlcApi,
+) -> *mut crate::player::vlc_ffi::libvlc_instance_t {
     let args: Vec<CString> = [
         "--no-video",
         "--no-sub-autodetect-file",
@@ -408,56 +458,14 @@ fn extract_audio_window_8khz(
     .filter_map(|s| CString::new(*s).ok())
     .collect();
     let ptrs: Vec<*const c_char> = args.iter().map(|s| s.as_ptr()).collect();
-
-    unsafe {
-        let inst = (api.new_instance)(ptrs.len() as c_int, ptrs.as_ptr());
-        if inst.is_null() {
-            return None;
-        }
-        let media = (api.media_new_path)(inst, c_path.as_ptr());
-        if media.is_null() {
-            (api.release_instance)(inst);
-            return None;
-        }
-        for o in &opts {
-            if let Ok(co) = CString::new(o.as_str()) {
-                add_opt(media, co.as_ptr());
-            }
-        }
-        let player = (api.player_new)(inst);
-        if player.is_null() {
-            (api.media_release)(media);
-            (api.release_instance)(inst);
-            return None;
-        }
-        (api.player_set_media)(player, media);
-        (api.media_release)(media);
-
-        if (api.player_play)(player) == 0 {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline && cancel_flag.load(Ordering::Acquire) == gen_id {
-                let st = (api.player_get_state)(player);
-                // 6 = Ended, 7 = Error, 5 = Stopped
-                if st == 6 || st == 7 {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(30));
-            }
-        }
-
-        (api.player_stop)(player);
-        (api.player_release)(player);
-        (api.release_instance)(inst);
-    }
-
-    let pcm = parse_wav_s16le(&tmp_wav);
-    let _ = std::fs::remove_file(&tmp_wav);
-
-    if cancel_flag.load(Ordering::Acquire) != gen_id {
-        return None;
-    }
-    pcm.filter(|v| v.len() >= 8000 * 30)
+    // SAFETY: `ptrs` points to valid NUL-terminated C strings outliving `new_instance`.
+    unsafe { (api.new_instance)(ptrs.len() as c_int, ptrs.as_ptr()) }
 }
+
+/// Thin Send wrapper for a raw `libvlc_instance_t` pointer used strictly by one scoped worker thread at a time.
+#[derive(Clone, Copy)]
+struct SendVlcInst(*mut crate::player::vlc_ffi::libvlc_instance_t);
+unsafe impl Send for SendVlcInst {}
 
 /// Parse 16-bit little-endian PCM samples from the `data` chunk of a WAV file.
 fn parse_wav_s16le(path: &Path) -> Option<Vec<i16>> {
@@ -515,6 +523,21 @@ impl SegmentAnalysisWorker {
             let Ok(api) = VlcApi::global(&vlc_dir) else {
                 return;
             };
+            // Create 2 reusable headless libVLC instances ONCE for parallel dual-episode extraction!
+            let inst_a = SendVlcInst(create_headless_audio_instance(api));
+            let inst_b = SendVlcInst(create_headless_audio_instance(api));
+            if inst_a.0.is_null() || inst_b.0.is_null() {
+                unsafe {
+                    if !inst_a.0.is_null() {
+                        (api.release_instance)(inst_a.0);
+                    }
+                    if !inst_b.0.is_null() {
+                        (api.release_instance)(inst_b.0);
+                    }
+                }
+                return;
+            }
+
             while let Ok(req) = req_rx.recv() {
                 if gen_bg.load(Ordering::Acquire) != req.gen_id {
                     continue;
@@ -522,15 +545,46 @@ impl SegmentAnalysisWorker {
                 let mut seg_a = EpisodeSegments::default();
                 let mut seg_b = EpisodeSegments::default();
 
-                // Scan first 9 minutes (540s) for Opening — catches cold opens even at minute 6–7!
+                // 1. PARALLEL Opening scan (first 9 minutes on 2 CPU threads simultaneously!)
                 let op_win_secs = ((req.total_ms / 1000).min(540)).max(0) as usize;
                 if op_win_secs >= 90 {
-                    if let (Some(pcm_a), Some(pcm_b)) = (
-                        extract_audio_window_8khz(api, &req.episode_path, 0, op_win_secs, &gen_bg, req.gen_id),
-                        extract_audio_window_8khz(api, &req.sibling_path, 0, op_win_secs, &gen_bg, req.gen_id),
-                    ) {
-                        let fp_a = compute_audio_fingerprint(&pcm_a);
-                        let fp_b = compute_audio_fingerprint(&pcm_b);
+                    let ep_a = &req.episode_path;
+                    let ep_b = &req.sibling_path;
+                    let gen_ref = &gen_bg;
+                    let req_gen = req.gen_id;
+                    let (pcm_a, pcm_b) = thread::scope(|s| {
+                        let t1 = s.spawn(move || {
+                            let h = inst_a;
+                            extract_audio_window_8khz(
+                                api,
+                                h.0,
+                                ep_a,
+                                0,
+                                op_win_secs,
+                                "op_a",
+                                gen_ref,
+                                req_gen,
+                            )
+                        });
+                        let t2 = s.spawn(move || {
+                            let h = inst_b;
+                            extract_audio_window_8khz(
+                                api,
+                                h.0,
+                                ep_b,
+                                0,
+                                op_win_secs,
+                                "op_b",
+                                gen_ref,
+                                req_gen,
+                            )
+                        });
+                        (t1.join().ok().flatten(), t2.join().ok().flatten())
+                    });
+
+                    if let (Some(pa), Some(pb)) = (pcm_a, pcm_b) {
+                        let fp_a = compute_audio_fingerprint(&pa);
+                        let fp_b = compute_audio_fingerprint(&pb);
                         if let Some(((sa, ea), (sb, eb))) =
                             find_matching_segment_pair(&fp_a, &fp_b, 45, 130)
                         {
@@ -538,6 +592,17 @@ impl SegmentAnalysisWorker {
                             seg_a.op_end_ms = Some((ea as i64) * 1000);
                             seg_b.op_start_ms = Some((sb as i64) * 1000);
                             seg_b.op_end_ms = Some((eb as i64) * 1000);
+
+                            // Emit Opening IMMEDIATELY so "Bỏ qua Mở đầu" appears 3-4x faster!
+                            if gen_bg.load(Ordering::Acquire) == req.gen_id {
+                                let _ = ev_tx.send(SegmentEvent {
+                                    video_path: req.episode_path.clone(),
+                                    segments: seg_a.clone(),
+                                    sibling_path: Some(req.sibling_path.clone()),
+                                    sibling_segments: Some(seg_b.clone()),
+                                });
+                                on_done();
+                            }
                         }
                     }
                 }
@@ -546,16 +611,47 @@ impl SegmentAnalysisWorker {
                     continue;
                 }
 
-                // Scan last 5 minutes (300s) for Ending — preserves Post-Credits scenes after ED!
+                // 2. PARALLEL Ending scan (last 5 minutes on 2 CPU threads simultaneously!)
                 if req.total_ms > 360_000 {
                     let ed_win_secs = 300usize;
                     let start_ms = (req.total_ms - (ed_win_secs as i64) * 1000).max(0);
-                    if let (Some(pcm_a), Some(pcm_b)) = (
-                        extract_audio_window_8khz(api, &req.episode_path, start_ms, ed_win_secs, &gen_bg, req.gen_id),
-                        extract_audio_window_8khz(api, &req.sibling_path, start_ms, ed_win_secs, &gen_bg, req.gen_id),
-                    ) {
-                        let fp_a = compute_audio_fingerprint(&pcm_a);
-                        let fp_b = compute_audio_fingerprint(&pcm_b);
+                    let ep_a = &req.episode_path;
+                    let ep_b = &req.sibling_path;
+                    let gen_ref = &gen_bg;
+                    let req_gen = req.gen_id;
+                    let (pcm_a, pcm_b) = thread::scope(|s| {
+                        let t1 = s.spawn(move || {
+                            let h = inst_a;
+                            extract_audio_window_8khz(
+                                api,
+                                h.0,
+                                ep_a,
+                                start_ms,
+                                ed_win_secs,
+                                "ed_a",
+                                gen_ref,
+                                req_gen,
+                            )
+                        });
+                        let t2 = s.spawn(move || {
+                            let h = inst_b;
+                            extract_audio_window_8khz(
+                                api,
+                                h.0,
+                                ep_b,
+                                start_ms,
+                                ed_win_secs,
+                                "ed_b",
+                                gen_ref,
+                                req_gen,
+                            )
+                        });
+                        (t1.join().ok().flatten(), t2.join().ok().flatten())
+                    });
+
+                    if let (Some(pa), Some(pb)) = (pcm_a, pcm_b) {
+                        let fp_a = compute_audio_fingerprint(&pa);
+                        let fp_b = compute_audio_fingerprint(&pb);
                         if let Some(((sa, ea), (sb, eb))) =
                             find_matching_segment_pair(&fp_a, &fp_b, 45, 135)
                         {
@@ -563,19 +659,24 @@ impl SegmentAnalysisWorker {
                             seg_a.ed_end_ms = Some(start_ms + (ea as i64) * 1000);
                             seg_b.ed_start_ms = Some(start_ms + (sb as i64) * 1000);
                             seg_b.ed_end_ms = Some(start_ms + (eb as i64) * 1000);
+
+                            if gen_bg.load(Ordering::Acquire) == req.gen_id {
+                                let _ = ev_tx.send(SegmentEvent {
+                                    video_path: req.episode_path,
+                                    segments: seg_a,
+                                    sibling_path: Some(req.sibling_path),
+                                    sibling_segments: if seg_b.has_any() { Some(seg_b) } else { None },
+                                });
+                                on_done();
+                            }
                         }
                     }
                 }
+            }
 
-                if seg_a.has_any() && gen_bg.load(Ordering::Acquire) == req.gen_id {
-                    let _ = ev_tx.send(SegmentEvent {
-                        video_path: req.episode_path,
-                        segments: seg_a,
-                        sibling_path: Some(req.sibling_path),
-                        sibling_segments: if seg_b.has_any() { Some(seg_b) } else { None },
-                    });
-                    on_done();
-                }
+            unsafe {
+                (api.release_instance)(inst_a.0);
+                (api.release_instance)(inst_b.0);
             }
         });
 

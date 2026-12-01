@@ -238,6 +238,18 @@ impl HistoryService {
             .flatten()
     }
 
+    pub fn prune_expired_segments(&self, max_age_days: u64) -> usize {
+        self.db
+            .as_ref()
+            .and_then(|db| db.prune_expired_segments(max_age_days).ok())
+            .unwrap_or(0)
+    }
+
+    /// Clone underlying `Arc<HistoryDatabase>` for quiet background housekeeping.
+    pub fn db_handle(&self) -> Option<Arc<HistoryDatabase>> {
+        self.db.as_ref().map(Arc::clone)
+    }
+
     pub fn sync_all_and_close(&mut self, create_final_backup: bool) {
         if let Some(ref db) = self.db {
             let ordered_items: Vec<(PathBuf, f64, f64)> = self

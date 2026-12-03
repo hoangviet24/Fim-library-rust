@@ -56,13 +56,19 @@ pub struct OsdToast {
     icon: Option<Icon>,
     text: String,
     shown_at: Option<Instant>,
+    hold_secs: f32,
 }
 
 impl OsdToast {
     pub fn show(&mut self, icon: Icon, text: impl Into<String>) {
+        self.show_for(icon, text, 1.20);
+    }
+
+    pub fn show_for(&mut self, icon: Icon, text: impl Into<String>, hold_secs: f32) {
         self.icon = Some(icon);
         self.text = text.into();
         self.shown_at = Some(Instant::now());
+        self.hold_secs = hold_secs.max(0.4);
     }
 
     pub fn render(&self, ui: &mut Ui, video_rect: Rect) {
@@ -70,13 +76,14 @@ impl OsdToast {
             return;
         };
         let elapsed = shown_at.elapsed().as_secs_f32();
-        let total = 1.45_f32;
+        let hold = if self.hold_secs > 0.0 { self.hold_secs } else { 1.20 };
+        let total = hold + 0.25_f32;
         if elapsed >= total || self.text.is_empty() {
             return;
         }
         let alpha = if elapsed < 0.12 {
             elapsed / 0.12
-        } else if elapsed > 1.20 {
+        } else if elapsed > hold {
             ((total - elapsed) / 0.25).clamp(0.0, 1.0)
         } else {
             1.0

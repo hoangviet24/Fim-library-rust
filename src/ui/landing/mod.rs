@@ -204,6 +204,7 @@ pub enum LandingAction {
     OpenFileLocation(PathBuf),
     ShowProperties(PathBuf),
     OpenSettingsModal,
+    OpenScreenshotsFolder,
     RunHousekeeperNow,
     ClearSegmentsCache,
     ToggleAutoDetectSegments(bool),

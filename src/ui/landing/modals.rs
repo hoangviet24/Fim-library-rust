@@ -573,6 +573,7 @@ pub fn render_settings_modal(
     thumb_bytes: u64,
     segment_count: usize,
     auto_detect_segments: bool,
+    screenshot_dir: &std::path::Path,
 ) -> Option<LandingAction> {
     if !state.open {
         return None;
@@ -600,7 +601,7 @@ pub fn render_settings_modal(
         .resizable(false)
         .title_bar(false)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(540.0, 440.0))
+        .fixed_size(vec2(540.0, 480.0))
         .frame(
             Frame::NONE
                 .fill(COLOR_BG_APP)
@@ -740,7 +741,7 @@ pub fn render_settings_modal(
                                 ui,
                                 Icon::Sparkles,
                                 "Dọn rác ngay",
-                                vec2(132.0, 32.0),
+                                vec2(124.0, 32.0),
                                 IconButtonStyle::accent(COLOR_ACCENT, COLOR_ACCENT_HOVER),
                             )
                             .clicked()
@@ -751,14 +752,32 @@ pub fn render_settings_modal(
                                 ui,
                                 Icon::Trash,
                                 "Xóa cache OP/ED",
-                                vec2(146.0, 32.0),
+                                vec2(140.0, 32.0),
                                 IconButtonStyle::subtle(COLOR_TEXT_PRIMARY, border_subtle()),
                             )
                             .clicked()
                             {
                                 action = Some(LandingAction::ClearSegmentsCache);
                             }
+                            if icon_text_button(
+                                ui,
+                                Icon::FolderOpen,
+                                "Thư mục ảnh chụp",
+                                vec2(150.0, 32.0),
+                                IconButtonStyle::subtle(COLOR_TEXT_PRIMARY, border_subtle()),
+                            )
+                            .on_hover_text(screenshot_dir.to_string_lossy().as_ref())
+                            .clicked()
+                            {
+                                action = Some(LandingAction::OpenScreenshotsFolder);
+                            }
                         });
+
+                        ui.label(
+                            RichText::new(format!("Ảnh chụp (F12): {}", screenshot_dir.display()))
+                                .size(11.0)
+                                .color(COLOR_TEXT_MUTED),
+                        );
 
                         if let Some(ref msg) = state.last_cleanup_msg {
                             ui.add_space(2.0);

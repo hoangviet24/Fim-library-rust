@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.5.0`
+# Fluent Media Player `v3.5.1`
 
 **Thư viện phim cục bộ & Trình phát video chuẩn Windows x64 — Viết hoàn toàn bằng Rust.**
 
 🇻🇳 **Tiếng Việt** | 🇬🇧 [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/Phiên%20bản-3.5.0-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Phiên%20bản-3.5.1-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Nền%20tảng-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/Giấy%20phép-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@
 
 ---
 
-## Tính năng nổi bật (`v3.5.0`)
+## Tính năng nổi bật (`v3.5.1`)
 
 ### 1. Thư viện phim thông minh (100% Offline)
 - **Tự động gom Bộ phim (Series / Season Grouping):** Tự nhận diện cấu trúc thư mục mùa (`Frieren\SS1`, `Season 2`, `OVA`…) và tên tập (`Tập 24`, `Phần 2 - Tập 38`, `S01E05`, `EP12`…) để gom gọn thành **Thẻ Bộ phim** kèm trang **Chi tiết bộ phim** có lọc theo mùa và nút `Tiếp tục xem`. Phim lẻ vẫn hiển thị độc lập; có thể bật/tắt nhanh chế độ `Gom theo bộ`.
@@ -36,7 +36,7 @@
 - **Phản hồi trực quan OSD Toast:** Hiển thị pill bán trong suốt mượt mà phía trên màn hình mỗi khi chỉnh âm lượng, tốc độ, độ trễ phụ đề, tua nhanh, chuyển khung hình (`Fit`/`Fill`), lặp tập hoặc chụp ảnh.
 - **Trải nghiệm điều khiển chuẩn rạp chiếu:**
   - **Click trực tiếp vào video** để Phát/Tạm dừng, **Đúp chuột** để Toàn màn hình, cuộn chuột để chỉnh âm lượng.
-  - **Chụp ảnh khung hình sạch (`F12`):** Lưu trực tiếp frame gốc độ phân giải chuẩn (không dính HUD) dạng PNG vào `Pictures\FluentMediaPlayer\`.
+  - **Chụp ảnh khung hình sạch (`F12`):** Lưu trực tiếp frame gốc độ phân giải chuẩn (không dính HUD) dạng PNG vào thư mục `screenshots\` ngay trong thư mục ứng dụng.
   - **Chuyển tỷ lệ khung hình (`C`):** Chuyển nhanh giữa `Vừa khung (Fit)` và `Lấp đầy màn hình (Fill)` (phù hợp màn hình ultrawide 21:9).
   - **Lặp lại tập hiện tại (`R`), Tua nhanh `J`/`L` (`±10s`) và phím số `0–9` (`0%–90%`).**
 - **Phụ đề & Kênh âm thanh toàn diện:**

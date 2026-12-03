@@ -9,9 +9,9 @@ use self::cards::{
 };
 use self::hero::{build_featured_slides, filter_chip, paint_cover_image, render_hero_slideshow};
 use self::modals::render_empty_welcome;
-pub use self::modals::render_update_modal;
+pub use self::modals::{render_settings_modal, render_update_modal, SettingsModalState};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,7 @@ pub struct LibraryVideoItem {
 pub enum LibraryFilter {
     #[default]
     All,
+    Favorites,
     InProgress,
     Unwatched,
     Watched,
@@ -196,11 +197,16 @@ pub enum LandingAction {
     RefreshLibrary,
     RemoveLibraryFolder(PathBuf),
     PlayVideo(PathBuf),
+    ToggleFavorite(PathBuf),
     RenameVideo(PathBuf),
     RemoveFromLibrary(PathBuf),
     DeleteVideo(PathBuf),
     OpenFileLocation(PathBuf),
     ShowProperties(PathBuf),
+    OpenSettingsModal,
+    RunHousekeeperNow,
+    ClearSegmentsCache,
+    ToggleAutoDetectSegments(bool),
     CheckForUpdates,
     OpenUpdateModal,
     DownloadUpdate(ReleaseInfo),
@@ -217,6 +223,7 @@ pub fn render_library_home(
     saved_folders: &[PathBuf],
     library_items: &[LibraryVideoItem],
     history: &HistoryService,
+    favorites: &HashSet<String>,
     thumb_textures: &HashMap<String, TextureHandle>,
     recent_items: &[(PathBuf, WatchProgress)],
     updater: &UpdateManager,
@@ -257,7 +264,7 @@ pub fn render_library_home(
 
     // 1. FLOATING VISIONOS LEFT NAVIGATION RAIL
     if show_left_rail {
-        let rail_h = 232.0_f32;
+        let rail_h = 274.0_f32;
         let rail_rect = Rect::from_min_size(
             pos2(
                 full_rect.left() + outer_pad,
@@ -327,6 +334,15 @@ pub fn render_library_home(
             &upd_tip,
         ) {
             action = Some(LandingAction::OpenUpdateModal);
+        }
+        if rail_icon_btn(
+            &mut rail_ui,
+            Icon::InformationCircle,
+            false,
+            false,
+            "Cài đặt, Bộ nhớ & Phím tắt (F1)",
+        ) {
+            action = Some(LandingAction::OpenSettingsModal);
         }
     }
 
@@ -420,6 +436,7 @@ pub fn render_library_home(
         // Center: Luminous Filter Tabs (Movies / TV series style)
         for (f, label) in [
             (LibraryFilter::All, "Tất cả"),
+            (LibraryFilter::Favorites, "Yêu thích"),
             (LibraryFilter::InProgress, "Đang xem"),
             (LibraryFilter::Unwatched, "Chưa xem"),
             (LibraryFilter::Watched, "Đã xem"),
@@ -468,6 +485,15 @@ pub fn render_library_home(
             }
 
             if !show_left_rail {
+                if glass_pill_btn(
+                    ui,
+                    Some(Icon::InformationCircle),
+                    "Cài đặt",
+                    false,
+                    "Cài đặt, Bộ nhớ & Phím tắt (F1)",
+                ) {
+                    action = Some(LandingAction::OpenSettingsModal);
+                }
                 if glass_pill_btn(ui, Some(Icon::Film), "Mở tệp", false, "Mở tệp video lẻ (O)") {
                     action = Some(LandingAction::OpenFile);
                 }
@@ -562,6 +588,7 @@ pub fn render_library_home(
             let pct = history.get_pct(&it.path);
             match state.filter {
                 LibraryFilter::All => true,
+                LibraryFilter::Favorites => favorites.contains(&it.norm_key),
                 LibraryFilter::InProgress => pct > 1.0 && pct < 90.0,
                 LibraryFilter::Unwatched => pct <= 1.0,
                 LibraryFilter::Watched => pct >= 90.0,
@@ -660,6 +687,7 @@ pub fn render_library_home(
                         item,
                         left_col_w - 8.0,
                         thumb_textures.get(&item.norm_key),
+                        favorites.contains(&item.norm_key),
                     ) {
                         action = Some(act);
                     }
@@ -702,6 +730,7 @@ pub fn render_library_home(
                                     item,
                                     history.get_pct(&item.path),
                                     thumb_textures.get(&item.norm_key),
+                                    favorites.contains(&item.norm_key),
                                 ) {
                                     action = Some(act);
                                 }
@@ -1324,6 +1353,7 @@ pub fn render_library_home(
                                             card_w,
                                             history.get_pct(&item.path),
                                             thumb_textures.get(&item.norm_key),
+                                            favorites.contains(&item.norm_key),
                                             "series_ep",
                                         ) {
                                             action = Some(act);
@@ -1342,6 +1372,7 @@ pub fn render_library_home(
                                         item,
                                         history.get_pct(&item.path),
                                         thumb_textures.get(&item.norm_key),
+                                        favorites.contains(&item.norm_key),
                                     ) {
                                         action = Some(act);
                                     }
@@ -1421,6 +1452,7 @@ pub fn render_library_home(
                                                 card_w,
                                                 history.get_pct(&item.path),
                                                 thumb_textures.get(&item.norm_key),
+                                                favorites.contains(&item.norm_key),
                                                 "grid",
                                             ) {
                                                 action = Some(act);
@@ -1465,6 +1497,7 @@ pub fn render_library_home(
                                             item,
                                             history.get_pct(&item.path),
                                             thumb_textures.get(&item.norm_key),
+                                            favorites.contains(&item.norm_key),
                                         ) {
                                             action = Some(act);
                                         }
@@ -1683,6 +1716,7 @@ mod tests {
         let history = HistoryService::new(None);
         let updater = UpdateManager::default();
         let thumbs = HashMap::new();
+        let favorites = HashSet::new();
         let saved = vec![PathBuf::from(r"H:\Phim")];
         let items: Vec<LibraryVideoItem> = (1..=8)
             .map(|i| LibraryVideoItem {
@@ -1726,6 +1760,7 @@ mod tests {
                                 &saved,
                                 &items,
                                 &history,
+                                &favorites,
                                 &thumbs,
                                 &[],
                                 &updater,

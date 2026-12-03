@@ -558,3 +558,325 @@ pub fn render_update_modal(
     action
 }
 
+#[derive(Debug, Default)]
+pub struct SettingsModalState {
+    pub open: bool,
+    pub active_tab: usize,
+    pub last_cleanup_msg: Option<String>,
+}
+
+/// Settings, Local Storage Cleanup, and Keyboard Shortcuts Reference modal (`F1` or Left Rail).
+pub fn render_settings_modal(
+    ctx: &egui::Context,
+    state: &mut SettingsModalState,
+    thumb_count: usize,
+    thumb_bytes: u64,
+    segment_count: usize,
+    auto_detect_segments: bool,
+) -> Option<LandingAction> {
+    if !state.open {
+        return None;
+    }
+
+    let mut action = None;
+    let mut keep_open = true;
+
+    egui::Area::new(Id::new("fmp_settings_backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(ctx.screen_rect().min)
+        .show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(ctx.screen_rect().size(), Sense::click());
+            ui.painter()
+                .rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
+            if resp.clicked() {
+                keep_open = false;
+            }
+        });
+
+    Window::new("Cài đặt & Phím tắt")
+        .id(Id::new("fmp_settings_modal"))
+        .order(Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .title_bar(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .fixed_size(vec2(540.0, 440.0))
+        .frame(
+            Frame::NONE
+                .fill(COLOR_BG_APP)
+                .stroke(Stroke::new(0.75_f32, border_strong()))
+                .corner_radius(CornerRadius::same(RADIUS_XL))
+                .inner_margin(egui::Margin::same(20))
+                .shadow(shadow_popup()),
+        )
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+            // Header bar with Title + Close button
+            ui.horizontal(|ui| {
+                ui.add(Icon::InformationCircle.image(20.0, COLOR_ACCENT));
+                ui.label(
+                    RichText::new("Cài đặt & Phím tắt")
+                        .size(15.5)
+                        .strong()
+                        .color(COLOR_TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::image(Icon::XMark.image(15.0, COLOR_TEXT_SECONDARY))
+                                .frame(false),
+                        )
+                        .on_hover_text("Đóng (Esc)")
+                        .clicked()
+                    {
+                        keep_open = false;
+                    }
+                });
+            });
+
+            // Segmented Tab Switcher
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (idx, label) in [(0, "Lưu trữ & Phát lại"), (1, "Phím tắt (Shortcuts)")] {
+                    if glass_nav_tab(ui, label, state.active_tab == idx) {
+                        state.active_tab = idx;
+                    }
+                }
+            });
+
+            ui.separator();
+
+            if state.active_tab == 0 {
+                // TAB 0: Playback & Local Storage Management
+                Frame::NONE
+                    .fill(COLOR_BG_ELEVATED)
+                    .stroke(Stroke::new(0.75_f32, border_subtle()))
+                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.label(
+                            RichText::new("Nhận diện Opening / Ending (Offline)")
+                                .size(13.0)
+                                .strong()
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        let mut enabled = auto_detect_segments;
+                        if ui
+                            .checkbox(
+                                &mut enabled,
+                                RichText::new("Tự động nhận diện Opening / Ending giữa các tập")
+                                    .size(12.5)
+                                    .color(COLOR_TEXT_PRIMARY),
+                            )
+                            .changed()
+                        {
+                            action = Some(LandingAction::ToggleAutoDetectSegments(enabled));
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Ưu tiên Chapter có sẵn trong file MKV/MP4; nếu không có, hệ thống sẽ đối chiếu vân tay âm thanh ngầm 100% offline giữa 2 tập cùng bộ.",
+                                )
+                                .size(11.5)
+                                .color(COLOR_TEXT_SECONDARY),
+                            )
+                            .wrap(),
+                        );
+                    });
+
+                Frame::NONE
+                    .fill(COLOR_BG_ELEVATED)
+                    .stroke(Stroke::new(0.75_f32, border_subtle()))
+                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.horizontal(|ui| {
+                            ui.add(Icon::CircleStack.image(16.0, COLOR_ACCENT));
+                            ui.label(
+                                RichText::new("Bộ nhớ đệm cục bộ (Local Cache)")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(COLOR_TEXT_PRIMARY),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "• Ảnh thu nhỏ (Thumbnails): {} tệp ({})",
+                                thumb_count,
+                                format_file_size_short(thumb_bytes)
+                            ))
+                            .size(12.5)
+                            .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "• Dấu vân tay OP/ED đã lưu: {} tập",
+                                segment_count
+                            ))
+                            .size(12.5)
+                            .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Tự động dọn rác khi mở app: xóa ảnh không còn phim gốc hoặc quá 60 ngày (giới hạn 150 MB), và xóa dữ liệu OP/ED quá 90 ngày.",
+                                )
+                                .size(11.5)
+                                .color(COLOR_TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if icon_text_button(
+                                ui,
+                                Icon::Sparkles,
+                                "Dọn rác ngay",
+                                vec2(132.0, 32.0),
+                                IconButtonStyle::accent(COLOR_ACCENT, COLOR_ACCENT_HOVER),
+                            )
+                            .clicked()
+                            {
+                                action = Some(LandingAction::RunHousekeeperNow);
+                            }
+                            if icon_text_button(
+                                ui,
+                                Icon::Trash,
+                                "Xóa cache OP/ED",
+                                vec2(146.0, 32.0),
+                                IconButtonStyle::subtle(COLOR_TEXT_PRIMARY, border_subtle()),
+                            )
+                            .clicked()
+                            {
+                                action = Some(LandingAction::ClearSegmentsCache);
+                            }
+                        });
+
+                        if let Some(ref msg) = state.last_cleanup_msg {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(11.5)
+                                    .color(COLOR_SUCCESS),
+                            );
+                        }
+                    });
+            } else {
+                // TAB 1: Full Keyboard & Mouse Shortcuts Reference
+                let groups: &[(&str, &[(&str, &str)])] = &[
+                    (
+                        "Phát lại & Điều hướng",
+                        &[
+                            ("Space / Click video", "Phát / Tạm dừng"),
+                            ("Đúp chuột video / F", "Bật / Tắt Toàn màn hình"),
+                            ("← / →", "Tua lùi / Tua tới 5 giây"),
+                            ("J / L", "Tua lùi / Tua tới 10 giây"),
+                            ("0 – 9", "Nhảy nhanh tới 0% – 90% phim"),
+                            ("P / N", "Tập trước / Tập tiếp theo"),
+                            ("[ / ]", "Giảm / Tăng tốc độ phát (0.5x – 2.0x)"),
+                            ("R", "Bật / Tắt Lặp lại tập hiện tại"),
+                        ],
+                    ),
+                    (
+                        "Âm thanh & Phụ đề",
+                        &[
+                            ("↑ / ↓", "Tăng / Giảm âm lượng (5%)"),
+                            ("M", "Tắt / Mở tiếng (Mute)"),
+                            ("S", "Chuyển nhanh kênh phụ đề"),
+                            ("G / H", "Lệch phụ đề -100ms / +100ms"),
+                        ],
+                    ),
+                    (
+                        "Hiển thị & Tiện ích",
+                        &[
+                            ("C", "Chuyển tỷ lệ khung hình (Fit / Fill)"),
+                            ("F12", "Chụp ảnh khung hình sạch (PNG)"),
+                            ("Shift + F", "Chế độ Mini-Player nổi (Picture-in-Picture)"),
+                            ("B", "Ẩn / Hiện danh sách phát bên phải"),
+                            ("O / Ctrl + O", "Mở tệp video lẻ / Thêm thư mục phim"),
+                            ("F1 / Esc", "Mở bảng Phím tắt / Thoát toàn màn hình"),
+                        ],
+                    ),
+                ];
+
+                ScrollArea::vertical()
+                    .id_salt("fmp_shortcuts_scroll")
+                    .max_height(280.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        for (title, rows) in groups {
+                            ui.label(
+                                RichText::new(*title)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(COLOR_ACCENT_HOVER),
+                            );
+                            Frame::NONE
+                                .fill(COLOR_BG_ELEVATED)
+                                .stroke(Stroke::new(0.75_f32, border_subtle()))
+                                .corner_radius(CornerRadius::same(RADIUS_MD))
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 5.0;
+                                    for (key, desc) in *rows {
+                                        ui.horizontal(|ui| {
+                                            ui.allocate_ui_with_layout(
+                                                vec2(148.0, 18.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    Frame::NONE
+                                                        .fill(Color32::from_rgba_unmultiplied(
+                                                            255, 255, 255, 16,
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(5))
+                                                        .inner_margin(egui::Margin::symmetric(6, 2))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(*key)
+                                                                    .size(11.0)
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .color(Color32::WHITE),
+                                                            );
+                                                        });
+                                                },
+                                            );
+                                            ui.label(
+                                                RichText::new(*desc)
+                                                    .size(12.0)
+                                                    .color(COLOR_TEXT_SECONDARY),
+                                            );
+                                        });
+                                    }
+                                });
+                        }
+                    });
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close_btn = egui::Button::new(
+                    RichText::new("Đóng").size(12.5).color(COLOR_TEXT_PRIMARY),
+                )
+                .min_size(vec2(78.0, 30.0));
+                if ui.add(close_btn).clicked() || esc {
+                    keep_open = false;
+                }
+            });
+        });
+
+    if !keep_open {
+        state.open = false;
+    }
+    action
+}
+

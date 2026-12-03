@@ -10,6 +10,7 @@ pub fn restore_user_settings(
     playlist_width: &mut f32,
     playlist_density: &mut PlaylistDensity,
     library_view: &mut LibraryViewState,
+    auto_detect_segments: &mut bool,
 ) {
     let saved = history.load_all_settings();
     if let Some(v) = saved.get("volume").and_then(|s| s.parse::<i32>().ok()) {
@@ -48,6 +49,9 @@ pub fn restore_user_settings(
     if let Some(gs) = saved.get("library_group_series") {
         library_view.group_by_series = gs != "false";
     }
+    if let Some(ad) = saved.get("auto_detect_segments") {
+        *auto_detect_segments = ad != "false";
+    }
 }
 
 /// Persist user preferences to SQLite `app_settings`.
@@ -57,6 +61,7 @@ pub fn save_user_settings(
     playlist_width: f32,
     playlist_density: PlaylistDensity,
     library_view: &LibraryViewState,
+    auto_detect_segments: bool,
 ) {
     history.set_setting("volume", &player.volume().to_string());
     history.set_setting(
@@ -89,6 +94,14 @@ pub fn save_user_settings(
     history.set_setting(
         "library_group_series",
         if library_view.group_by_series {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    history.set_setting(
+        "auto_detect_segments",
+        if auto_detect_segments {
             "true"
         } else {
             "false"

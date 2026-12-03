@@ -151,6 +151,10 @@ pub fn show_floating_mini_player(
                     total_ms,
                     volume,
                     is_muted,
+                    1.0,
+                    false,
+                    false,
+                    &[],
                 );
                 if let Some(OverlayAction::RestoreFromPopout) = act {
                     out.restore_requested = true;
@@ -163,12 +167,30 @@ pub fn show_floating_mini_player(
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoFitMode {
+    #[default]
+    Fit,
+    Fill,
+}
+
 /// Draw a decoded video texture centered inside `container` with exact aspect-ratio letterboxing.
 pub fn draw_aspect_fitted_video(
     ui: &mut Ui,
     container: Rect,
     video_tex: Option<&TextureHandle>,
     aspect_ratio: f32,
+) {
+    draw_video_with_fit_mode(ui, container, video_tex, aspect_ratio, VideoFitMode::Fit);
+}
+
+/// Draw a decoded video texture in either `Fit` (letterboxed) or `Fill` (edge-to-edge center crop).
+pub fn draw_video_with_fit_mode(
+    ui: &mut Ui,
+    container: Rect,
+    video_tex: Option<&TextureHandle>,
+    aspect_ratio: f32,
+    fit_mode: VideoFitMode,
 ) {
     ui.painter().rect_filled(container, 0.0, Color32::BLACK);
     let Some(tex) = video_tex else {
@@ -185,20 +207,39 @@ pub fn draw_aspect_fitted_video(
     let ch = container.height().max(1.0);
     let container_ar = cw / ch;
 
-    let target = if (container_ar - ar).abs() < 0.015 {
-        container
-    } else {
-        let (draw_w, draw_h) = if container_ar > ar {
-            (ch * ar, ch)
-        } else {
-            (cw, cw / ar)
-        };
-        Rect::from_center_size(container.center(), vec2(draw_w, draw_h))
-    };
-    ui.painter().image(
-        tex.id(),
-        target,
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
+    match fit_mode {
+        VideoFitMode::Fit => {
+            let target = if (container_ar - ar).abs() < 0.015 {
+                container
+            } else {
+                let (draw_w, draw_h) = if container_ar > ar {
+                    (ch * ar, ch)
+                } else {
+                    (cw, cw / ar)
+                };
+                Rect::from_center_size(container.center(), vec2(draw_w, draw_h))
+            };
+            ui.painter().image(
+                tex.id(),
+                target,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        VideoFitMode::Fill => {
+            let (uv_w, uv_h) = if container_ar > ar {
+                (1.0, (ar / container_ar).clamp(0.1, 1.0))
+            } else {
+                ((container_ar / ar).clamp(0.1, 1.0), 1.0)
+            };
+            let u0 = (0.5 - uv_w * 0.5).clamp(0.0, 0.49);
+            let v0 = (0.5 - uv_h * 0.5).clamp(0.0, 0.49);
+            ui.painter().image(
+                tex.id(),
+                container,
+                Rect::from_min_max(pos2(u0, v0), pos2(1.0 - u0, 1.0 - v0)),
+                Color32::WHITE,
+            );
+        }
+    }
 }

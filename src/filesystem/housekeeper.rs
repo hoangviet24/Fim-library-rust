@@ -66,6 +66,25 @@ pub fn spawn_background_housekeeper(
         });
 }
 
+/// Measure current thumbnail cache file count and total size in bytes.
+pub fn measure_thumb_cache(thumb_cache_dir: &Path) -> (usize, u64) {
+    let Ok(rd) = fs::read_dir(thumb_cache_dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                count += 1;
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (count, bytes)
+}
+
 /// Synchronously clean orphaned temp `fmp_seg_*.wav` files, expired/orphaned thumbnails,
 /// and enforce the LRU byte cap on `thumb_cache_dir`. Never touches user video files.
 pub fn run_local_cleanup(

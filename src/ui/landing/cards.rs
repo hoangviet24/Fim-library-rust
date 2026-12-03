@@ -6,6 +6,7 @@ pub(super) fn render_left_spotlight_card(
     item: &LibraryVideoItem,
     card_w: f32,
     thumb: Option<&TextureHandle>,
+    is_favorite: bool,
 ) -> Option<LandingAction> {
     let mut action = None;
     let card_h = (card_w * 9.0 / 16.0).round().clamp(108.0, 134.0);
@@ -78,7 +79,7 @@ pub(super) fn render_left_spotlight_card(
         action = Some(LandingAction::PlayVideo(item.path.clone()));
     }
     let resp = resp.on_hover_text(&item.display_name);
-    attach_card_context_menu(resp, item, &mut action);
+    attach_card_context_menu(resp, item, is_favorite, &mut action);
     action
 }
 
@@ -89,6 +90,7 @@ pub(super) fn render_left_continue_row(
     item: &LibraryVideoItem,
     pct: f64,
     thumb: Option<&TextureHandle>,
+    is_favorite: bool,
 ) -> Option<LandingAction> {
     let mut action = None;
     let w = ui.available_width().max(150.0);
@@ -164,7 +166,7 @@ pub(super) fn render_left_continue_row(
         action = Some(LandingAction::PlayVideo(item.path.clone()));
     }
     let resp = resp.on_hover_text(&item.display_name);
-    attach_card_context_menu(resp, item, &mut action);
+    attach_card_context_menu(resp, item, is_favorite, &mut action);
     action
 }
 
@@ -482,6 +484,7 @@ pub(super) fn render_frosted_media_card(
     card_w: f32,
     pct: f64,
     thumb: Option<&TextureHandle>,
+    is_favorite: bool,
     scope_salt: &str,
 ) -> Option<LandingAction> {
     let mut action = None;
@@ -535,6 +538,23 @@ pub(super) fn render_frosted_media_card(
             Color32::from_rgba_unmultiplied(10, 10, 12, 0),
             Color32::from_rgba_unmultiplied(10, 10, 12, 224),
         );
+
+        // Top-left Favorite badge
+        if is_favorite {
+            let fav_r = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(22.0, 20.0));
+            clip.rect_filled(
+                fav_r,
+                CornerRadius::same(10),
+                Color32::from_rgba_unmultiplied(16, 16, 20, 215),
+            );
+            clip.rect_stroke(
+                fav_r,
+                CornerRadius::same(10),
+                Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 210, 98, 160)),
+                StrokeKind::Inside,
+            );
+            Icon::Sparkles.paint(ui, fav_r.center(), 11.5, Color32::from_rgb(0xFF, 0xD2, 0x62));
+        }
 
         // Top-right Watched / Watching state badge
         if pct >= 90.0 {
@@ -681,7 +701,7 @@ pub(super) fn render_frosted_media_card(
     } else {
         resp
     };
-    attach_card_context_menu(resp, item, &mut action);
+    attach_card_context_menu(resp, item, is_favorite, &mut action);
     action
 }
 
@@ -692,6 +712,7 @@ pub(super) fn render_media_list_row(
     item: &LibraryVideoItem,
     pct: f64,
     thumb: Option<&TextureHandle>,
+    is_favorite: bool,
 ) -> Option<LandingAction> {
     let mut action = None;
     let row_w = ui.available_width().max(300.0);
@@ -751,6 +772,18 @@ pub(super) fn render_media_list_row(
                 Color32::from_rgba_unmultiplied(255, 255, 255, a),
             );
             Icon::Play.paint(ui, thumb_rect.center(), 12.0, WHITE_CTA_FG);
+        }
+        if is_favorite {
+            let fav_r = Rect::from_min_size(
+                pos2(thumb_rect.left() + 4.0, thumb_rect.top() + 4.0),
+                vec2(17.0, 17.0),
+            );
+            t_clip.rect_filled(
+                fav_r,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(16, 16, 20, 215),
+            );
+            Icon::Sparkles.paint(ui, fav_r.center(), 10.0, Color32::from_rgb(0xFF, 0xD2, 0x62));
         }
 
         let right_block_w = 180.0_f32;
@@ -831,23 +864,36 @@ pub(super) fn render_media_list_row(
         action = Some(LandingAction::PlayVideo(item.path.clone()));
     }
     let resp = resp.on_hover_text(&item.display_name);
-    attach_card_context_menu(resp, item, &mut action);
+    attach_card_context_menu(resp, item, is_favorite, &mut action);
     action
 }
 
 pub(super) fn attach_card_context_menu(
     resp: egui::Response,
     item: &LibraryVideoItem,
+    is_favorite: bool,
     action: &mut Option<LandingAction>,
 ) {
     let file_exists = item.path.is_file();
     resp.context_menu(|ui| {
-        ui.set_min_width(188.0);
+        ui.set_min_width(196.0);
         if ui
             .add_enabled(file_exists, lib_menu_item(Icon::Play, "Phát video"))
             .clicked()
         {
             *action = Some(LandingAction::PlayVideo(item.path.clone()));
+            ui.close_menu();
+        }
+        let fav_label = if is_favorite {
+            "Bỏ khỏi Yêu thích"
+        } else {
+            "Thêm vào Yêu thích"
+        };
+        if ui
+            .add(lib_menu_item(Icon::Sparkles, fav_label))
+            .clicked()
+        {
+            *action = Some(LandingAction::ToggleFavorite(item.path.clone()));
             ui.close_menu();
         }
         ui.separator();

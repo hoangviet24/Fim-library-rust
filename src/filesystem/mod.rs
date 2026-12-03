@@ -1,7 +1,10 @@
 pub mod housekeeper;
 pub mod watcher;
 
-pub use housekeeper::spawn_background_housekeeper;
+pub use housekeeper::{
+    measure_thumb_cache, run_local_cleanup, spawn_background_housekeeper, CleanupReport,
+    SEGMENTS_MAX_AGE_DAYS, THUMB_MAX_AGE_DAYS, THUMB_MAX_BYTES,
+};
 pub use watcher::FolderWatcher;
 
 use std::fs::{self, OpenOptions};

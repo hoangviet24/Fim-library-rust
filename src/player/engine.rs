@@ -355,6 +355,11 @@ impl MediaEngine {
         }
     }
 
+    /// Return the latest decoded RGBA frame regardless of `last_seen_seq` (used for clean native screenshots).
+    pub fn latest_frame_snapshot(&self) -> Option<FrameSnapshot> {
+        self.poll_frame(0)
+    }
+
     /// Return the latest decoded RGBA frame if `seq` has advanced beyond `last_seen_seq`,
     /// cropping any codec macroblock alignment padding lines reported outside `video_dimensions()`.
     pub fn poll_frame(&self, last_seen_seq: u64) -> Option<FrameSnapshot> {

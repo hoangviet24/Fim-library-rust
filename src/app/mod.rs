@@ -16,7 +16,7 @@ use egui::{
 
 use self::helpers::{
     clean_movie_title, is_subtitle_file, load_image_texture, load_thumb_and_backdrop,
-    save_clean_screenshot, set_display_keep_awake,
+    resolve_screenshot_dir, save_clean_screenshot, set_display_keep_awake,
 };
 use self::settings::{restore_user_settings, save_user_settings as persist_user_settings};
 
@@ -1223,14 +1223,20 @@ impl FluentPlayerApp {
             .as_ref()
             .map(|p| clean_movie_title(p))
             .unwrap_or_else(|| "Video".to_string());
-        match save_clean_screenshot(&snap.rgba, snap.width, snap.height, &title) {
+        match save_clean_screenshot(
+            &snap.rgba,
+            snap.width,
+            snap.height,
+            &title,
+            &self.config.base_dir,
+            &self.config.user_data_dir,
+        ) {
             Ok(path) => {
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("screenshot.png");
-                self.osd_toast
-                    .show(Icon::Sparkles, format!("Đã chụp ảnh: {name}"));
+                self.osd_toast.show_for(
+                    Icon::Sparkles,
+                    format!("Đã lưu ảnh: {}", path.display()),
+                    2.6,
+                );
             }
             Err(e) => {
                 self.osd_toast
@@ -1787,6 +1793,13 @@ impl FluentPlayerApp {
             LandingAction::OpenSettingsModal => {
                 self.settings_modal.open = true;
                 self.settings_modal.last_cleanup_msg = None;
+            }
+            LandingAction::OpenScreenshotsFolder => {
+                let dir = resolve_screenshot_dir(&self.config.base_dir, &self.config.user_data_dir);
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                }
             }
             LandingAction::RunHousekeeperNow => {
                 let active_thumbs: HashSet<String> = self
@@ -2783,6 +2796,8 @@ impl eframe::App for FluentPlayerApp {
         if self.settings_modal.open {
             let (thumb_count, thumb_bytes) = measure_thumb_cache(&self.config.thumb_cache_dir);
             let seg_count = self.history.count_episode_segments();
+            let screenshot_dir =
+                resolve_screenshot_dir(&self.config.base_dir, &self.config.user_data_dir);
             if let Some(set_act) = render_settings_modal(
                 ctx,
                 &mut self.settings_modal,
@@ -2790,6 +2805,7 @@ impl eframe::App for FluentPlayerApp {
                 thumb_bytes,
                 seg_count,
                 self.auto_detect_segments,
+                &screenshot_dir,
             ) {
                 self.handle_landing_action(ctx, set_act);
             }

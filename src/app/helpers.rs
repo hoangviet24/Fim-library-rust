@@ -28,20 +28,36 @@ pub fn set_display_keep_awake(active: bool) {
     }
 }
 
-/// Save a 100% native-resolution clean PNG screenshot (no HUD overlays) to `Pictures\FluentMediaPlayer\`.
+/// Resolve the screenshot directory: prefers `<app_base_dir>\screenshots` (right beside `assets/` and `vlc/`),
+/// falling back to `<user_data_dir>\screenshots` only if `<app_base_dir>` is read-only (e.g. `Program Files`).
+pub fn resolve_screenshot_dir(base_dir: &Path, user_data_dir: &Path) -> PathBuf {
+    let primary = base_dir.join("screenshots");
+    if std::fs::create_dir_all(&primary).is_ok() {
+        let probe = primary.join(".fmp_write_probe");
+        if std::fs::write(&probe, b"").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return primary;
+        }
+    }
+    let fallback = user_data_dir.join("screenshots");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+/// Save a 100% native-resolution clean PNG screenshot (no HUD overlays) into `<app_dir>\screenshots\`.
 pub fn save_clean_screenshot(
     rgba: &[u8],
     width: usize,
     height: usize,
     movie_title: &str,
+    base_dir: &Path,
+    user_data_dir: &Path,
 ) -> Result<PathBuf, String> {
     if width == 0 || height == 0 || rgba.len() < width.saturating_mul(height).saturating_mul(4) {
         return Err("Chưa có khung hình video nào để chụp.".to_string());
     }
-    let base_dir = std::env::var_os("USERPROFILE")
-        .map(|u| PathBuf::from(u).join("Pictures").join("FluentMediaPlayer"))
-        .unwrap_or_else(|| std::env::temp_dir().join("FluentMediaPlayer_Screenshots"));
-    std::fs::create_dir_all(&base_dir)
+    let out_dir = resolve_screenshot_dir(base_dir, user_data_dir);
+    std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Không thể tạo thư mục ảnh chụp: {e}"))?;
 
     let safe_title: String = movie_title
@@ -63,7 +79,7 @@ pub fn save_clean_screenshot(
         safe_title
     };
     let ts = Local::now().format("%Y%m%d_%H%M%S");
-    let out_path = base_dir.join(format!("{slug}_{ts}.png"));
+    let out_path = out_dir.join(format!("{slug}_{ts}.png"));
 
     let img: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(
         width as u32,

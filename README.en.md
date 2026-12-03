@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.5.0`
+# Fluent Media Player `v3.5.1`
 
 **A fast, local-first, minimalist Windows x64 media library & video player — built 100% in Rust.**
 
 🇻🇳 [Tiếng Việt](README.md) | 🇬🇧 **English**
 
-[![Version](https://img.shields.io/badge/Version-3.5.0-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Version-3.5.1-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/License-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@
 
 ---
 
-## Key Features (`v3.5.0`)
+## Key Features (`v3.5.1`)
 
 ### 1. Local-First Smart Film Library (100% Offline)
 - **Offline Series & Season Grouping:** Automatically parses folder hierarchies (`Show\SS1`, `Season 2`, `OVA`) and episodic filenames (`S01E05`, `EP12`, `Tập 24`, `Phần 2`) into clean **Series Cards** with an inline **Series Detail View** (season tabs + one-click Resume). Standalone movies remain individual cards, and grouping can be toggled anytime.
@@ -36,7 +36,7 @@
 - **Smooth OSD Toast Feedback:** Top-center translucent feedback pill for volume, mute, playback speed, subtitle delay, seeking, Fit/Fill aspect mode, loop toggle, subtitle switching, and screenshots.
 - **Refined Cinema Controls:**
   - **Single-click video** to Play/Pause, **Double-click** for Fullscreen, scroll wheel to adjust volume.
-  - **Clean Native-Res Screenshots (`F12`):** Saves crisp HUD-free PNG frames directly to `%USERPROFILE%\Pictures\FluentMediaPlayer\`.
+  - **Clean Native-Res Screenshots (`F12`):** Saves crisp HUD-free PNG frames directly to the `screenshots\` folder inside the app directory.
   - **Aspect Fit / Fill Toggle (`C`):** Instantly switch between letterboxed `Fit` and edge-to-edge `Fill` (great for 21:9 ultrawide displays).
   - **Single-Episode Loop (`R`), Quick Seek `J`/`L` (`±10s`), and Numeric Seek `0–9` (`0%–90%`).**
 - **Full Subtitle & Audio Track Control:**

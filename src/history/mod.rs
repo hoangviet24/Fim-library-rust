@@ -245,6 +245,33 @@ impl HistoryService {
             .unwrap_or(0)
     }
 
+    pub fn count_episode_segments(&self) -> usize {
+        self.db
+            .as_ref()
+            .map(|db| db.count_episode_segments())
+            .unwrap_or(0)
+    }
+
+    pub fn clear_all_episode_segments(&self) -> usize {
+        self.db
+            .as_ref()
+            .and_then(|db| db.clear_all_episode_segments().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn load_favorites(&self) -> std::collections::HashSet<String> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.load_favorites().ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_favorite(&self, file_path: &Path, is_favorite: bool) {
+        if let Some(ref db) = self.db {
+            let _ = db.set_favorite(file_path, is_favorite);
+        }
+    }
+
     /// Clone underlying `Arc<HistoryDatabase>` for quiet background housekeeping.
     pub fn db_handle(&self) -> Option<Arc<HistoryDatabase>> {
         self.db.as_ref().map(Arc::clone)

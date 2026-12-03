@@ -1,7 +1,7 @@
 mod helpers;
 mod settings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -14,7 +14,10 @@ use egui::{
     Sense, TextureHandle, TextureOptions, ViewportBuilder, ViewportCommand,
 };
 
-use self::helpers::{clean_movie_title, is_subtitle_file, load_image_texture, load_thumb_and_backdrop};
+use self::helpers::{
+    clean_movie_title, is_subtitle_file, load_image_texture, load_thumb_and_backdrop,
+    save_clean_screenshot, set_display_keep_awake,
+};
 use self::settings::{restore_user_settings, save_user_settings as persist_user_settings};
 
 use crate::config::{
@@ -22,9 +25,10 @@ use crate::config::{
 };
 use crate::database::HistoryDatabase;
 use crate::filesystem::{
-    open_in_explorer_safely, register_windows_open_with, safe_delete_file, safe_rename_file,
-    spawn_background_housekeeper, spawn_single_instance_listener,
-    try_forward_to_running_instance, FolderWatcher, IpcEvent,
+    measure_thumb_cache, open_in_explorer_safely, register_windows_open_with, run_local_cleanup,
+    safe_delete_file, safe_rename_file, spawn_background_housekeeper,
+    spawn_single_instance_listener, try_forward_to_running_instance, FolderWatcher, IpcEvent,
+    SEGMENTS_MAX_AGE_DAYS, THUMB_MAX_AGE_DAYS, THUMB_MAX_BYTES,
 };
 use crate::history::HistoryService;
 use crate::library::VideoLibrary;
@@ -47,15 +51,17 @@ use crate::ui::controls::{
 };
 use crate::ui::dialogs::{DialogOutcome, ModalManager, PropertiesModal};
 use crate::ui::floating::{
-    draw_aspect_fitted_video, render_popout_placeholder, show_floating_mini_player,
+    draw_video_with_fit_mode, render_popout_placeholder, show_floating_mini_player, VideoFitMode,
 };
 use crate::ui::fullscreen::{is_hwnd_foreground, FullscreenController};
 use crate::ui::icons::{icon_text_button, Icon, IconButtonStyle};
 use crate::ui::landing::{
-    render_library_home, render_update_modal, LandingAction, LibraryVideoItem, LibraryViewState,
+    render_library_home, render_settings_modal, render_update_modal, LandingAction,
+    LibraryVideoItem, LibraryViewState, SettingsModalState,
 };
 use crate::ui::overlay::{
-    render_segment_prompt, OverlayAction, OverlayController, OverlayMode, SegmentPromptAction,
+    render_segment_prompt, OsdToast, OverlayAction, OverlayController, OverlayMode,
+    SegmentPromptAction,
 };
 use crate::ui::sidebar::{render_playlist_sidebar, PlaylistDensity, SidebarAction};
 use crate::ui::theme::{
@@ -248,9 +254,16 @@ pub struct FluentPlayerApp {
     is_popout_open: bool,
 
     modals: ModalManager,
+    settings_modal: SettingsModalState,
+    auto_detect_segments: bool,
+    video_fit_mode: VideoFitMode,
+    is_looping: bool,
+    osd_toast: OsdToast,
+    keep_awake_active: bool,
     saved_folders: Vec<PathBuf>,
     folder_watcher: FolderWatcher,
-    hidden_library_keys: std::collections::HashSet<String>,
+    hidden_library_keys: HashSet<String>,
+    favorites: HashSet<String>,
     library_items: Vec<LibraryVideoItem>,
     library_view: LibraryViewState,
     updater: UpdateManager,
@@ -376,12 +389,19 @@ impl FluentPlayerApp {
             playlist_last_active: Instant::now(),
             is_popout_open: false,
             modals,
+            settings_modal: SettingsModalState::default(),
+            auto_detect_segments: true,
+            video_fit_mode: VideoFitMode::Fit,
+            is_looping: false,
+            osd_toast: OsdToast::default(),
+            keep_awake_active: false,
             saved_folders: Vec::new(),
             folder_watcher: {
                 let ctx_w = ctx.clone();
                 FolderWatcher::new(Arc::new(move || ctx_w.request_repaint()))
             },
-            hidden_library_keys: std::collections::HashSet::new(),
+            hidden_library_keys: HashSet::new(),
+            favorites: HashSet::new(),
             library_items: Vec::new(),
             library_view: LibraryViewState::default(),
             updater: UpdateManager::default(),
@@ -395,10 +415,12 @@ impl FluentPlayerApp {
             &mut app.playlist_width,
             &mut app.playlist_density,
             &mut app.library_view,
+            &mut app.auto_detect_segments,
         );
 
-        // Restore persisted Film Library folders & hidden exclusions in local offline mode
+        // Restore persisted Film Library folders, favorites & hidden exclusions in local offline mode
         app.hidden_library_keys = app.history.load_hidden_library_videos();
+        app.favorites = app.history.load_favorites();
         let persisted = app.history.load_library_folders();
         for dir in persisted {
             if dir.is_dir() {
@@ -530,7 +552,7 @@ impl FluentPlayerApp {
                     }
                 }
                 // Tier 2: Parallel offline cross-episode audio fingerprinting for current episode OR quiet pre-scan of next episode!
-                if !self.segment_analysis_queued && total_ms >= 180_000 {
+                if self.auto_detect_segments && !self.segment_analysis_queued && total_ms >= 180_000 {
                     if !self.current_segments.has_any() {
                         if let Some(sibling) =
                             self.playlist.next_episode().or_else(|| self.playlist.prev_episode())
@@ -564,6 +586,7 @@ impl FluentPlayerApp {
             self.playlist_width,
             self.playlist_density,
             &self.library_view,
+            self.auto_detect_segments,
         );
     }
 
@@ -1101,10 +1124,118 @@ impl FluentPlayerApp {
 
     fn seek_relative(&mut self, delta_secs: f64, window_focused: bool) {
         self.player.seek_relative_secs(delta_secs);
+        let sign = if delta_secs >= 0.0 { "+" } else { "" };
+        self.osd_toast.show(
+            if delta_secs >= 0.0 {
+                Icon::Forward
+            } else {
+                Icon::Backward
+            },
+            format!("Tua {sign}{} giây", delta_secs.round() as i64),
+        );
         if self.is_popout_open {
             self.popout_overlay.show_from_explicit_action(true);
         } else {
             self.main_overlay.show_from_explicit_action(window_focused);
+        }
+    }
+
+    fn toggle_play_with_osd(&mut self) {
+        let now_playing = self.player.toggle_play();
+        if !now_playing {
+            self.flush_current_progress();
+        }
+        self.osd_toast.show(
+            if now_playing { Icon::Play } else { Icon::Pause },
+            if now_playing { "Đang phát" } else { "Tạm dừng" },
+        );
+    }
+
+    fn cycle_speed(&mut self) {
+        const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+        let cur = self.player.rate();
+        let next = SPEEDS
+            .iter()
+            .copied()
+            .find(|&s| s > cur + 0.05)
+            .unwrap_or(SPEEDS[0]);
+        self.player.set_rate(next);
+        self.osd_toast
+            .show(Icon::Sparkles, format!("Tốc độ: {:.2}x", next));
+    }
+
+    fn cycle_subtitle(&mut self) {
+        if self.cached_sub_tracks.is_empty() {
+            self.osd_toast
+                .show(Icon::ChatBubble, "Không có kênh phụ đề");
+            return;
+        }
+        let cur = self.player.current_subtitle_track();
+        let ids: Vec<i32> = self.cached_sub_tracks.iter().map(|t| t.id).collect();
+        let next_idx = match ids.iter().position(|&id| id == cur) {
+            Some(i) if i + 1 < ids.len() => Some(i + 1),
+            Some(_) => None, // wrap to Off (-1)
+            None => Some(0),
+        };
+        if let Some(idx) = next_idx {
+            let track = &self.cached_sub_tracks[idx];
+            self.player.set_subtitle_track(track.id);
+            self.osd_toast
+                .show(Icon::ChatBubble, format!("Phụ đề: {}", track.name));
+        } else {
+            self.player.set_subtitle_track(-1);
+            self.osd_toast.show(Icon::ChatBubble, "Phụ đề: Tắt");
+        }
+    }
+
+    fn toggle_fit_mode(&mut self) {
+        self.video_fit_mode = match self.video_fit_mode {
+            VideoFitMode::Fit => VideoFitMode::Fill,
+            VideoFitMode::Fill => VideoFitMode::Fit,
+        };
+        let label = match self.video_fit_mode {
+            VideoFitMode::Fit => "Khung hình: Vừa khung (Fit)",
+            VideoFitMode::Fill => "Khung hình: Lấp đầy (Fill)",
+        };
+        self.osd_toast.show(Icon::ArrowsPointingOut, label);
+    }
+
+    fn toggle_loop(&mut self) {
+        self.is_looping = !self.is_looping;
+        self.osd_toast.show(
+            Icon::ArrowPath,
+            if self.is_looping {
+                "Lặp lại tập: Bật"
+            } else {
+                "Lặp lại tập: Tắt"
+            },
+        );
+    }
+
+    fn capture_screenshot(&mut self) {
+        let Some(snap) = self.player.latest_frame_snapshot() else {
+            self.osd_toast
+                .show(Icon::InformationCircle, "Chưa có khung hình để chụp");
+            return;
+        };
+        let title = self
+            .current_video_path
+            .as_ref()
+            .map(|p| clean_movie_title(p))
+            .unwrap_or_else(|| "Video".to_string());
+        match save_clean_screenshot(&snap.rgba, snap.width, snap.height, &title) {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("screenshot.png");
+                self.osd_toast
+                    .show(Icon::Sparkles, format!("Đã chụp ảnh: {name}"));
+            }
+            Err(e) => {
+                self.osd_toast
+                    .show(Icon::InformationCircle, format!("Lỗi chụp ảnh: {e}"));
+            }
         }
     }
 
@@ -1183,11 +1314,24 @@ impl FluentPlayerApp {
         if self.modals.any_open() || self.updater.modal_open || ctx.wants_keyboard_input() {
             return;
         }
+        if ctx.input(|i| i.key_pressed(Key::F1)) {
+            if self.settings_modal.open && self.settings_modal.active_tab == 1 {
+                self.settings_modal.open = false;
+            } else {
+                self.settings_modal.open = true;
+                self.settings_modal.active_tab = 1;
+            }
+            return;
+        }
+        if self.settings_modal.open {
+            return;
+        }
         let in_player = self.view == ActiveView::Player || self.fullscreen.is_active();
 
         enum KeyCmd {
             TogglePlay,
             Seek(f64),
+            SeekPct(f32),
             Vol(i32),
             Mute,
             ToggleFs,
@@ -1200,6 +1344,10 @@ impl FluentPlayerApp {
             OpenFile,
             Speed(f32),
             SubDelay(i64),
+            CycleSub,
+            ToggleFit,
+            ToggleLoop,
+            Screenshot,
         }
 
         let mut cmd = None;
@@ -1218,6 +1366,10 @@ impl FluentPlayerApp {
                     cmd = Some(KeyCmd::Seek(-5.0));
                 } else if i.key_pressed(Key::ArrowRight) {
                     cmd = Some(KeyCmd::Seek(5.0));
+                } else if i.key_pressed(Key::J) {
+                    cmd = Some(KeyCmd::Seek(-10.0));
+                } else if i.key_pressed(Key::L) {
+                    cmd = Some(KeyCmd::Seek(10.0));
                 } else if i.key_pressed(Key::ArrowUp) {
                     cmd = Some(KeyCmd::Vol(5));
                 } else if i.key_pressed(Key::ArrowDown) {
@@ -1247,7 +1399,32 @@ impl FluentPlayerApp {
                 } else if i.key_pressed(Key::H) {
                     cmd = Some(KeyCmd::SubDelay(100));
                 } else if i.key_pressed(Key::S) {
-                    cmd = Some(KeyCmd::Seek(85.0));
+                    cmd = Some(KeyCmd::CycleSub);
+                } else if i.key_pressed(Key::C) {
+                    cmd = Some(KeyCmd::ToggleFit);
+                } else if i.key_pressed(Key::R) {
+                    cmd = Some(KeyCmd::ToggleLoop);
+                } else if i.key_pressed(Key::F12) {
+                    cmd = Some(KeyCmd::Screenshot);
+                } else {
+                    let num_keys = [
+                        (Key::Num0, 0.0_f32),
+                        (Key::Num1, 0.1),
+                        (Key::Num2, 0.2),
+                        (Key::Num3, 0.3),
+                        (Key::Num4, 0.4),
+                        (Key::Num5, 0.5),
+                        (Key::Num6, 0.6),
+                        (Key::Num7, 0.7),
+                        (Key::Num8, 0.8),
+                        (Key::Num9, 0.9),
+                    ];
+                    for (k, pct) in num_keys {
+                        if i.key_pressed(k) {
+                            cmd = Some(KeyCmd::SeekPct(pct));
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -1257,16 +1434,37 @@ impl FluentPlayerApp {
                 KeyCmd::OpenFolder => self.open_folder_dialog(ctx),
                 KeyCmd::OpenFile => self.open_file_dialog(ctx),
                 _ if !in_player => {}
-                KeyCmd::TogglePlay => {
-                    let now_playing = self.player.toggle_play();
-                    if !now_playing {
-                        self.flush_current_progress();
-                    }
-                }
+                KeyCmd::TogglePlay => self.toggle_play_with_osd(),
                 KeyCmd::Seek(s) => self.seek_relative(s, window_focused),
-                KeyCmd::Vol(d) => self.player.change_volume_relative(d),
+                KeyCmd::SeekPct(pct) => {
+                    self.player.seek_percentage(pct);
+                    self.osd_toast.show(
+                        Icon::Forward,
+                        format!("Nhảy tới {}%", (pct * 100.0).round() as i32),
+                    );
+                }
+                KeyCmd::Vol(d) => {
+                    self.player.change_volume_relative(d);
+                    let vol = self.player.volume();
+                    self.osd_toast.show(
+                        if vol == 0 {
+                            Icon::SpeakerXMark
+                        } else {
+                            Icon::SpeakerWave
+                        },
+                        format!("Âm lượng: {vol}%"),
+                    );
+                }
                 KeyCmd::Mute => {
-                    self.player.toggle_mute();
+                    let muted = self.player.toggle_mute();
+                    self.osd_toast.show(
+                        if muted {
+                            Icon::SpeakerXMark
+                        } else {
+                            Icon::SpeakerWave
+                        },
+                        if muted { "Đã tắt tiếng" } else { "Đã mở tiếng" },
+                    );
                 }
                 KeyCmd::ToggleFs => self.toggle_fullscreen(ctx),
                 KeyCmd::TogglePlayerFs => self.toggle_player_fullscreen(ctx),
@@ -1279,11 +1477,22 @@ impl FluentPlayerApp {
                         self.playlist_last_active = Instant::now();
                     }
                 }
-                KeyCmd::Speed(d) => self.player.adjust_rate(d),
-                KeyCmd::SubDelay(delta) => {
-                    let cur = self.player.subtitle_delay_ms();
-                    self.player.set_subtitle_delay_ms(cur + delta);
+                KeyCmd::Speed(d) => {
+                    self.player.adjust_rate(d);
+                    self.osd_toast
+                        .show(Icon::Sparkles, format!("Tốc độ: {:.2}x", self.player.rate()));
                 }
+                KeyCmd::SubDelay(delta) => {
+                    let next = self.player.subtitle_delay_ms() + delta;
+                    self.player.set_subtitle_delay_ms(next);
+                    let sign = if next > 0 { "+" } else { "" };
+                    self.osd_toast
+                        .show(Icon::ChatBubble, format!("Lệch phụ đề: {sign}{next}ms"));
+                }
+                KeyCmd::CycleSub => self.cycle_subtitle(),
+                KeyCmd::ToggleFit => self.toggle_fit_mode(),
+                KeyCmd::ToggleLoop => self.toggle_loop(),
+                KeyCmd::Screenshot => self.capture_screenshot(),
             }
         }
     }
@@ -1505,7 +1714,12 @@ impl FluentPlayerApp {
                                 .record_tick(&cur, total_ms as f64 / 1000.0, 100.0);
                         }
                         self.flush_current_progress();
-                        self.play_next(ctx);
+                        if self.is_looping {
+                            self.play_video_file(ctx, &cur);
+                            self.pending_resume_ms = None;
+                        } else {
+                            self.play_next(ctx);
+                        }
                     }
                 }
             } else if self.player.is_playing() {
@@ -1559,6 +1773,71 @@ impl FluentPlayerApp {
             LandingAction::RefreshLibrary => self.rescan_saved_library(ctx),
             LandingAction::RemoveLibraryFolder(dir) => self.remove_library_folder(ctx, &dir),
             LandingAction::PlayVideo(p) => self.play_from_library(ctx, &p),
+            LandingAction::ToggleFavorite(p) => {
+                let norm = normalize_path_key(&p);
+                let now_fav = if self.favorites.contains(&norm) {
+                    self.favorites.remove(&norm);
+                    false
+                } else {
+                    self.favorites.insert(norm);
+                    true
+                };
+                self.history.set_favorite(&p, now_fav);
+            }
+            LandingAction::OpenSettingsModal => {
+                self.settings_modal.open = true;
+                self.settings_modal.last_cleanup_msg = None;
+            }
+            LandingAction::RunHousekeeperNow => {
+                let active_thumbs: HashSet<String> = self
+                    .library_items
+                    .iter()
+                    .filter_map(|it| {
+                        crate::security::get_safe_thumbnail_path(
+                            &it.path,
+                            &self.config.thumb_cache_dir,
+                        )
+                        .ok()
+                    })
+                    .filter_map(|tp| {
+                        tp.file_name()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                    })
+                    .collect();
+                let mut rep = run_local_cleanup(
+                    &std::env::temp_dir(),
+                    &self.config.thumb_cache_dir,
+                    &active_thumbs,
+                    THUMB_MAX_AGE_DAYS,
+                    THUMB_MAX_BYTES,
+                );
+                if let Some(db_ref) = self.history.db_handle() {
+                    rep.removed_segments = db_ref
+                        .prune_expired_segments(SEGMENTS_MAX_AGE_DAYS)
+                        .unwrap_or(0);
+                }
+                let freed_mb = rep.reclaimed_thumb_bytes as f64 / (1024.0 * 1024.0);
+                self.settings_modal.last_cleanup_msg = Some(format!(
+                    "Đã dọn xong: {} tệp tạm, {} ảnh cũ ({:.2} MB), {} dấu OP/ED hết hạn.",
+                    rep.removed_temp_wavs,
+                    rep.removed_thumbs,
+                    freed_mb,
+                    rep.removed_segments
+                ));
+            }
+            LandingAction::ClearSegmentsCache => {
+                let removed = self.history.clear_all_episode_segments();
+                self.current_segments = EpisodeSegments::default();
+                self.segment_analysis_queued = false;
+                self.settings_modal.last_cleanup_msg = Some(format!(
+                    "Đã xóa {removed} mục dữ liệu Opening/Ending đã lưu."
+                ));
+            }
+            LandingAction::ToggleAutoDetectSegments(enabled) => {
+                self.auto_detect_segments = enabled;
+                self.save_user_settings();
+            }
             LandingAction::RenameVideo(p) => self.modals.open_rename(&p),
             LandingAction::RemoveFromLibrary(p) => {
                 let norm = normalize_path_key(&p);
@@ -1623,19 +1902,37 @@ impl FluentPlayerApp {
 
     fn apply_overlay_action(&mut self, ctx: &Context, act: OverlayAction) {
         match act {
-            OverlayAction::TogglePlay => {
-                if !self.player.toggle_play() {
-                    self.flush_current_progress();
-                }
-            }
+            OverlayAction::TogglePlay => self.toggle_play_with_osd(),
             OverlayAction::PrevEpisode => self.play_prev(ctx),
             OverlayAction::NextEpisode => self.play_next(ctx),
             OverlayAction::SeekRelative(s) => self.seek_relative(s, true),
             OverlayAction::SeekPercentage(p) => self.player.seek_percentage(p),
-            OverlayAction::VolumeChanged(v) => self.player.set_volume(v),
-            OverlayAction::ToggleMute => {
-                self.player.toggle_mute();
+            OverlayAction::VolumeChanged(v) => {
+                self.player.set_volume(v);
+                self.osd_toast.show(
+                    if v == 0 {
+                        Icon::SpeakerXMark
+                    } else {
+                        Icon::SpeakerWave
+                    },
+                    format!("Âm lượng: {v}%"),
+                );
             }
+            OverlayAction::ToggleMute => {
+                let muted = self.player.toggle_mute();
+                self.osd_toast.show(
+                    if muted {
+                        Icon::SpeakerXMark
+                    } else {
+                        Icon::SpeakerWave
+                    },
+                    if muted { "Đã tắt tiếng" } else { "Đã mở tiếng" },
+                );
+            }
+            OverlayAction::CycleSpeed => self.cycle_speed(),
+            OverlayAction::CycleSubtitle => self.cycle_subtitle(),
+            OverlayAction::ToggleLoop => self.toggle_loop(),
+            OverlayAction::TakeScreenshot => self.capture_screenshot(),
             OverlayAction::EnterFullscreen => self.enter_fullscreen(ctx),
             OverlayAction::ExitFullscreen => self.exit_fullscreen(ctx),
             OverlayAction::SwitchToPlayerFullscreen => self.enter_player_fullscreen(ctx),
@@ -1700,16 +1997,16 @@ impl FluentPlayerApp {
         current_ms: i64,
         total_ms: i64,
         bottom_clearance: f32,
-    ) {
-        if self.modals.any_open() || self.current_video_path.is_none() {
-            return;
+    ) -> bool {
+        if self.modals.any_open() || self.settings_modal.open || self.current_video_path.is_none() {
+            return false;
         }
         let next_ep = self.playlist.next_episode();
         let prompt = self
             .current_segments
             .active_prompt(current_ms, total_ms, next_ep.is_some());
         if prompt == SegmentPrompt::None {
-            return;
+            return false;
         }
         let cur_key = self
             .current_video_path
@@ -1720,7 +2017,7 @@ impl FluentPlayerApp {
             SegmentPrompt::NextEpisodeAtEnding | SegmentPrompt::NextEpisodeNearEnd
         );
         if is_next_card && self.next_prompt_dismissed_for == cur_key {
-            return;
+            return false;
         }
 
         let next_title = next_ep.as_ref().map(|p| clean_movie_title(p));
@@ -1747,7 +2044,9 @@ impl FluentPlayerApp {
                     self.next_prompt_dismissed_for = cur_key;
                 }
             }
+            return true;
         }
+        false
     }
 }
 
@@ -1807,7 +2106,25 @@ impl eframe::App for FluentPlayerApp {
         let volume = self.player.volume();
         let is_muted = self.player.is_muted();
         let speed = self.player.rate();
+        let active_sub_id = self.player.current_subtitle_track();
+        let has_active_sub = active_sub_id >= 0;
+        let chapter_pcts: Vec<f32> = if total_ms > 0 {
+            self.cached_chapters
+                .iter()
+                .map(|c| (c.start_ms as f32 / total_ms as f32).clamp(0.0, 1.0))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
+        // Keep Windows display awake while actively playing video
+        let keep_awake = is_playing && (self.view == ActiveView::Player || self.fullscreen.is_active());
+        if keep_awake != self.keep_awake_active {
+            set_display_keep_awake(keep_awake);
+            self.keep_awake_active = keep_awake;
+        }
+
+        let any_modal_open = self.modals.any_open() || self.settings_modal.open || self.updater.modal_open;
         let mut pending_hover_preview: Option<(i64, egui::Pos2, f32)> = None;
 
         if self.fullscreen.is_active() && !self.fullscreen_keep_player_ui {
@@ -1819,25 +2136,32 @@ impl eframe::App for FluentPlayerApp {
                     ui.set_clip_rect(full_rect);
                     let resp = ui.allocate_rect(full_rect, Sense::click());
 
-                    draw_aspect_fitted_video(
+                    draw_video_with_fit_mode(
                         ui,
                         full_rect,
                         self.video_texture.as_ref(),
                         self.video_aspect,
+                        self.video_fit_mode,
                     );
 
-                    if resp.double_clicked() && !self.modals.any_open() {
-                        self.exit_fullscreen(ctx);
-                    }
                     let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-                    if wheel.abs() > 0.5 && !self.modals.any_open() {
+                    if wheel.abs() > 0.5 && !any_modal_open {
                         self.player
                             .change_volume_relative(if wheel > 0.0 { 5 } else { -5 });
+                        let vol = self.player.volume();
+                        self.osd_toast.show(
+                            if vol == 0 {
+                                Icon::SpeakerXMark
+                            } else {
+                                Icon::SpeakerWave
+                            },
+                            format!("Âm lượng: {vol}%"),
+                        );
                     }
 
                     self.main_overlay.update_frame(
                         ctx,
-                        window_focused && !self.modals.any_open(),
+                        window_focused && !any_modal_open,
                         full_rect,
                         OverlayMode::Fullscreen,
                     );
@@ -1851,7 +2175,12 @@ impl eframe::App for FluentPlayerApp {
                         total_ms,
                         volume,
                         is_muted,
+                        speed,
+                        has_active_sub,
+                        self.is_looping,
+                        &chapter_pcts,
                     );
+                    let ov_clicked = ov_act.is_some();
                     if let Some(a) = ov_act {
                         self.apply_overlay_action(ctx, a);
                     }
@@ -1859,7 +2188,7 @@ impl eframe::App for FluentPlayerApp {
                         pending_hover_preview = ov_hover;
                     }
                     let fs_clearance = if self.main_overlay.is_visible() { 104.0 } else { 26.0 };
-                    self.render_active_segment_prompt(
+                    let prompt_clicked = self.render_active_segment_prompt(
                         ui,
                         ctx,
                         full_rect,
@@ -1867,6 +2196,13 @@ impl eframe::App for FluentPlayerApp {
                         total_ms,
                         fs_clearance,
                     );
+                    if resp.clicked() && !any_modal_open && !ov_clicked && !prompt_clicked {
+                        self.toggle_play_with_osd();
+                    }
+                    if resp.double_clicked() && !any_modal_open && !ov_clicked && !prompt_clicked {
+                        self.exit_fullscreen(ctx);
+                    }
+                    self.osd_toast.render(ui, full_rect);
                 });
         } else {
             match self.view {
@@ -1896,6 +2232,7 @@ impl eframe::App for FluentPlayerApp {
                                 &self.saved_folders,
                                 &self.library_items,
                                 &self.history,
+                                &self.favorites,
                                 &self.thumb_textures,
                                 &recent,
                                 &self.updater,
@@ -1913,6 +2250,7 @@ impl eframe::App for FluentPlayerApp {
                     let mut controls_action = None;
                     let mut overlay_action = None;
                     let mut popout_restore_btn = false;
+                    let mut toggle_play_click = false;
                     let mut toggle_fs_dbl = false;
                     let mut nav_home = false;
                     let mut nav_switch_folder = false;
@@ -2197,11 +2535,12 @@ impl eframe::App for FluentPlayerApp {
                                             egui::CornerRadius::same(14),
                                             Color32::BLACK,
                                         );
-                                        draw_aspect_fitted_video(
+                                        draw_video_with_fit_mode(
                                             ui,
                                             video_rect.shrink(1.0),
                                             self.video_texture.as_ref(),
                                             self.video_aspect,
+                                            self.video_fit_mode,
                                         );
                                         ui.painter().rect_stroke(
                                             video_rect,
@@ -2210,11 +2549,8 @@ impl eframe::App for FluentPlayerApp {
                                             egui::StrokeKind::Inside,
                                         );
 
-                                        if v_resp.double_clicked() && !self.modals.any_open() {
-                                            toggle_fs_dbl = true;
-                                        }
                                         // Scroll wheel over video adjusts volume cleanly
-                                        if v_resp.hovered() && !self.modals.any_open() {
+                                        if v_resp.hovered() && !any_modal_open {
                                             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
                                             if wheel.abs() > 0.5 {
                                                 self.player.change_volume_relative(if wheel > 0.0 {
@@ -2222,12 +2558,21 @@ impl eframe::App for FluentPlayerApp {
                                                 } else {
                                                     -5
                                                 });
+                                                let vol = self.player.volume();
+                                                self.osd_toast.show(
+                                                    if vol == 0 {
+                                                        Icon::SpeakerXMark
+                                                    } else {
+                                                        Icon::SpeakerWave
+                                                    },
+                                                    format!("Âm lượng: {vol}%"),
+                                                );
                                             }
                                         }
 
                                         let allow_hover = self.main_overlay.update_frame(
                                             ctx,
-                                            window_focused && !self.modals.any_open(),
+                                            window_focused && !any_modal_open,
                                             video_rect,
                                             OverlayMode::Main,
                                         );
@@ -2241,10 +2586,15 @@ impl eframe::App for FluentPlayerApp {
                                             total_ms,
                                             volume,
                                             is_muted,
+                                            speed,
+                                            has_active_sub,
+                                            self.is_looping,
+                                            &chapter_pcts,
                                         );
+                                        let ov_clicked = ov_act.is_some();
                                         overlay_action = ov_act;
                                         let _ = allow_hover;
-                                        self.render_active_segment_prompt(
+                                        let prompt_clicked = self.render_active_segment_prompt(
                                             ui,
                                             ctx,
                                             video_rect,
@@ -2252,22 +2602,18 @@ impl eframe::App for FluentPlayerApp {
                                             total_ms,
                                             18.0,
                                         );
+                                        if v_resp.clicked() && !any_modal_open && !ov_clicked && !prompt_clicked {
+                                            toggle_play_click = true;
+                                        }
+                                        if v_resp.double_clicked() && !any_modal_open && !ov_clicked && !prompt_clicked {
+                                            toggle_fs_dbl = true;
+                                        }
+                                        self.osd_toast.render(ui, video_rect);
                                     }
 
                                     // Bottom Controls Bar
                                     let allow_bar_popups =
-                                        window_focused && !self.modals.any_open();
-                                    let chapter_pcts: Vec<f32> = if total_ms > 0 {
-                                        self.cached_chapters
-                                            .iter()
-                                            .map(|c| {
-                                                (c.start_ms as f32 / total_ms as f32).clamp(0.0, 1.0)
-                                            })
-                                            .collect()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    let active_sub_id = self.player.current_subtitle_track();
+                                        window_focused && !any_modal_open;
                                     let active_aud_id = self.player.current_audio_track();
                                     let sub_delay_ms = self.player.subtitle_delay_ms();
                                     let ctrl_res = self.controls_state.render(
@@ -2306,6 +2652,9 @@ impl eframe::App for FluentPlayerApp {
                     }
                     if popout_restore_btn {
                         self.restore_from_popout(ctx);
+                    }
+                    if toggle_play_click {
+                        self.toggle_play_with_osd();
                     }
                     if toggle_fs_dbl {
                         self.toggle_fullscreen(ctx);
@@ -2430,6 +2779,22 @@ impl eframe::App for FluentPlayerApp {
             self.handle_landing_action(ctx, upd_act);
         }
 
+        // Settings, Cache Cleanup & Shortcuts Modal (F1 or Left Rail)
+        if self.settings_modal.open {
+            let (thumb_count, thumb_bytes) = measure_thumb_cache(&self.config.thumb_cache_dir);
+            let seg_count = self.history.count_episode_segments();
+            if let Some(set_act) = render_settings_modal(
+                ctx,
+                &mut self.settings_modal,
+                thumb_count,
+                thumb_bytes,
+                seg_count,
+                self.auto_detect_segments,
+            ) {
+                self.handle_landing_action(ctx, set_act);
+            }
+        }
+
         // Modal Dialogs (Rename, Delete Confirmation, Warning, 4-Tab Video Properties)
         let props_thumb_key = self
             .modals
@@ -2483,6 +2848,7 @@ impl eframe::App for FluentPlayerApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        set_display_keep_awake(false);
         self.save_user_settings();
         self.flush_current_progress();
         self.folder_watcher.stop();

@@ -220,6 +220,10 @@ impl HistoryDatabase {
                 ed_start_ms INTEGER,
                 ed_end_ms INTEGER,
                 updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS library_favorites (
+                norm_path TEXT PRIMARY KEY,
+                added_at REAL NOT NULL
             );",
         )
         .map_err(|e| format!("Lỗi tạo bảng schema: {e}"))?;
@@ -719,6 +723,66 @@ impl HistoryDatabase {
             }
         }
         Ok(removed)
+    }
+
+    pub fn count_episode_segments(&self) -> usize {
+        let Ok(guard) = self.conn.lock() else {
+            return 0;
+        };
+        let Some(conn) = guard.as_ref() else {
+            return 0;
+        };
+        conn.query_row("SELECT COUNT(*) FROM episode_segments;", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    pub fn clear_all_episode_segments(&self) -> Result<usize, String> {
+        let removed = self.with_immediate_tx(|tx| {
+            let n = tx.execute("DELETE FROM episode_segments;", [])?;
+            Ok(n)
+        })?;
+        Ok(removed)
+    }
+
+    pub fn load_favorites(&self) -> Result<HashSet<String>, String> {
+        let guard = self.conn.lock().map_err(|_| "Lock poisoned".to_string())?;
+        let Some(conn) = guard.as_ref() else {
+            return Ok(HashSet::new());
+        };
+        let mut stmt = conn
+            .prepare("SELECT norm_path FROM library_favorites;")
+            .map_err(|e| format!("Lỗi đọc library_favorites: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("Lỗi duyệt library_favorites: {e}"))?;
+        let mut out = HashSet::new();
+        for k in rows.flatten() {
+            out.insert(k);
+        }
+        Ok(out)
+    }
+
+    pub fn set_favorite(&self, file_path: &Path, is_favorite: bool) -> Result<(), String> {
+        let abs_p = lexical_clean_abspath(file_path);
+        let norm_p = normalize_path_key(&abs_p);
+        let now = unix_now_secs();
+        self.with_immediate_tx(|tx| {
+            if is_favorite {
+                tx.execute(
+                    "INSERT OR REPLACE INTO library_favorites(norm_path, added_at) VALUES (?1, ?2);",
+                    params![norm_p, now],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM library_favorites WHERE norm_path = ?1;",
+                    params![norm_p],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn reconcile_missing_files(&self) -> Result<Vec<PathBuf>, String> {

@@ -6,11 +6,13 @@ use egui::{
 };
 
 use crate::player::SegmentPrompt;
+use crate::ui::controls::format_speed_label;
 use crate::ui::icons::{paint_icon_with_text, Icon};
 use crate::ui::marquee::MarqueeState;
 use crate::ui::theme::{
-    circle_accent_button, clickable_seek_slider, clickable_volume_slider, paint_vertical_gradient,
-    COLOR_ACCENT, WHITE_CTA_BG, WHITE_CTA_FG, WHITE_CTA_HOVER,
+    circle_accent_button, clickable_seek_slider, clickable_seek_slider_with_chapters,
+    clickable_volume_slider, paint_vertical_gradient, COLOR_ACCENT, WHITE_CTA_BG, WHITE_CTA_FG,
+    WHITE_CTA_HOVER,
 };
 use crate::utils::format_time_ms;
 
@@ -37,10 +39,87 @@ pub enum OverlayAction {
     SeekPercentage(f32),
     VolumeChanged(i32),
     ToggleMute,
+    CycleSpeed,
+    CycleSubtitle,
+    ToggleLoop,
+    TakeScreenshot,
     EnterFullscreen,
     ExitFullscreen,
     SwitchToPlayerFullscreen,
     RestoreFromPopout,
+}
+
+/// Sleek top-center OSD feedback pill (`1.2s` hold + `0.25s` smooth fade) for volume, speed,
+/// subtitle delay, seek, fit/fill, loop, and screenshot notifications.
+#[derive(Default)]
+pub struct OsdToast {
+    icon: Option<Icon>,
+    text: String,
+    shown_at: Option<Instant>,
+}
+
+impl OsdToast {
+    pub fn show(&mut self, icon: Icon, text: impl Into<String>) {
+        self.icon = Some(icon);
+        self.text = text.into();
+        self.shown_at = Some(Instant::now());
+    }
+
+    pub fn render(&self, ui: &mut Ui, video_rect: Rect) {
+        let (Some(shown_at), Some(icon)) = (self.shown_at, self.icon) else {
+            return;
+        };
+        let elapsed = shown_at.elapsed().as_secs_f32();
+        let total = 1.45_f32;
+        if elapsed >= total || self.text.is_empty() {
+            return;
+        }
+        let alpha = if elapsed < 0.12 {
+            elapsed / 0.12
+        } else if elapsed > 1.20 {
+            ((total - elapsed) / 0.25).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+
+        let font = FontId::proportional(13.0);
+        let tw = ui
+            .painter()
+            .layout_no_wrap(self.text.clone(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let pill_w = (tw + 46.0).clamp(96.0, (video_rect.width() - 32.0).max(96.0));
+        let pill_h = 34.0_f32;
+        let pill_rect = Rect::from_center_size(
+            pos2(video_rect.center().x, video_rect.top() + 42.0),
+            vec2(pill_w, pill_h),
+        );
+        let a_bg = (224.0 * alpha).round() as u8;
+        let a_bd = (34.0 * alpha).round() as u8;
+        let a_fg = (255.0 * alpha).round() as u8;
+
+        ui.painter().rect_filled(
+            pill_rect,
+            CornerRadius::same(17),
+            Color32::from_rgba_unmultiplied(16, 16, 20, a_bg),
+        );
+        ui.painter().rect_stroke(
+            pill_rect,
+            CornerRadius::same(17),
+            Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, a_bd)),
+            StrokeKind::Inside,
+        );
+        paint_icon_with_text(
+            ui,
+            pill_rect,
+            icon,
+            15.0,
+            &self.text,
+            font,
+            Color32::from_rgba_unmultiplied(255, 255, 255, a_fg),
+        );
+    }
 }
 
 /// Manages auto-hide timers (`2.5s`) and strict Windows Focus / `Alt+Tab` deactivation guards
@@ -186,6 +265,10 @@ impl OverlayController {
         total_ms: i64,
         volume: i32,
         is_muted: bool,
+        speed: f32,
+        has_active_sub: bool,
+        is_looping: bool,
+        chapter_pcts: &[f32],
     ) -> (Option<OverlayAction>, Option<(i64, Pos2, f32)>) {
         let fade_id = egui::Id::new((
             "fmp_overlay_fade",
@@ -463,7 +546,8 @@ impl OverlayController {
                     .max_rect(bot_rect.shrink2(vec2(18.0, 10.0)))
                     .layout(Layout::top_down(Align::Min)),
             );
-            let seek_out = clickable_seek_slider(&mut bot_ui, pct, 20.0);
+            let seek_out =
+                clickable_seek_slider_with_chapters(&mut bot_ui, pct, 20.0, chapter_pcts);
             self.is_slider_dragging = seek_out.is_dragging;
             if let Some(target_pct) = seek_out.seek_to_pct {
                 self.last_activity = Instant::now();
@@ -491,6 +575,7 @@ impl OverlayController {
                 );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if let Some(v) = clickable_volume_slider(ui, volume, 84.0) {
                         self.last_activity = Instant::now();
                         action = Some(OverlayAction::VolumeChanged(v));
@@ -501,11 +586,77 @@ impl OverlayController {
                         Icon::SpeakerWave
                     };
                     if ui
-                        .add(egui::Button::image(v_icon.image(18.0, Color32::WHITE)).frame(false))
+                        .add(egui::Button::image(v_icon.image(17.0, Color32::WHITE)).frame(false))
+                        .on_hover_text("Tắt/Bật tiếng (M)")
                         .clicked()
                     {
                         self.last_activity = Instant::now();
                         action = Some(OverlayAction::ToggleMute);
+                    }
+
+                    // Fullscreen Speed Cycle Pill
+                    let spd_lbl = format_speed_label(speed);
+                    let (sr, sresp) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::click());
+                    if sresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let boosted = (speed - 1.0).abs() > 0.01;
+                    ui.painter().rect_filled(
+                        sr,
+                        CornerRadius::same(12),
+                        if boosted {
+                            Color32::from_rgba_unmultiplied(0, 120, 212, 130)
+                        } else if sresp.hovered() {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 32)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                        },
+                    );
+                    ui.painter().text(
+                        sr.center(),
+                        Align2::CENTER_CENTER,
+                        spd_lbl,
+                        FontId::proportional(11.5),
+                        Color32::WHITE,
+                    );
+                    if sresp.on_hover_text("Đổi tốc độ phát ([ / ])").clicked() {
+                        self.last_activity = Instant::now();
+                        action = Some(OverlayAction::CycleSpeed);
+                    }
+
+                    // Fullscreen Subtitle Track Cycle Button
+                    let sub_col = if has_active_sub { COLOR_ACCENT } else { Color32::WHITE };
+                    if ui
+                        .add(egui::Button::image(Icon::ChatBubble.image(16.5, sub_col)).frame(false))
+                        .on_hover_text("Chuyển nhanh phụ đề (G/H chỉnh độ trễ)")
+                        .clicked()
+                    {
+                        self.last_activity = Instant::now();
+                        action = Some(OverlayAction::CycleSubtitle);
+                    }
+
+                    // Fullscreen Loop Toggle
+                    let loop_col = if is_looping { COLOR_ACCENT } else { Color32::WHITE };
+                    if ui
+                        .add(egui::Button::image(Icon::ArrowPath.image(16.0, loop_col)).frame(false))
+                        .on_hover_text("Lặp lại tập hiện tại (R)")
+                        .clicked()
+                    {
+                        self.last_activity = Instant::now();
+                        action = Some(OverlayAction::ToggleLoop);
+                    }
+
+                    // Fullscreen Clean Screenshot Button
+                    if ui
+                        .add(
+                            egui::Button::image(Icon::ComputerDesktop.image(16.0, Color32::WHITE))
+                                .frame(false),
+                        )
+                        .on_hover_text("Chụp ảnh khung hình gốc (F12)")
+                        .clicked()
+                    {
+                        self.last_activity = Instant::now();
+                        action = Some(OverlayAction::TakeScreenshot);
                     }
                 });
             });

@@ -1,6 +1,80 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use chrono::Local;
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use image::{ImageBuffer, Rgba};
+
+/// Prevent Windows display sleep / screensaver while actively playing video (`active = true`),
+/// and restore normal power management when paused, stopped, or exiting (`active = false`).
+pub fn set_display_keep_awake(active: bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{
+            SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+        };
+        let flags = if active {
+            ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        };
+        // SAFETY: Standard Win32 thread execution state API.
+        unsafe {
+            let _ = SetThreadExecutionState(flags);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = active;
+    }
+}
+
+/// Save a 100% native-resolution clean PNG screenshot (no HUD overlays) to `Pictures\FluentMediaPlayer\`.
+pub fn save_clean_screenshot(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    movie_title: &str,
+) -> Result<PathBuf, String> {
+    if width == 0 || height == 0 || rgba.len() < width.saturating_mul(height).saturating_mul(4) {
+        return Err("Chưa có khung hình video nào để chụp.".to_string());
+    }
+    let base_dir = std::env::var_os("USERPROFILE")
+        .map(|u| PathBuf::from(u).join("Pictures").join("FluentMediaPlayer"))
+        .unwrap_or_else(|| std::env::temp_dir().join("FluentMediaPlayer_Screenshots"));
+    std::fs::create_dir_all(&base_dir)
+        .map_err(|e| format!("Không thể tạo thư mục ảnh chụp: {e}"))?;
+
+    let safe_title: String = movie_title
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(48)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let slug = if safe_title.is_empty() {
+        "Screenshot".to_string()
+    } else {
+        safe_title
+    };
+    let ts = Local::now().format("%Y%m%d_%H%M%S");
+    let out_path = base_dir.join(format!("{slug}_{ts}.png"));
+
+    let img: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(
+        width as u32,
+        height as u32,
+        rgba[..width * height * 4].to_vec(),
+    )
+    .ok_or_else(|| "Dữ liệu khung hình không hợp lệ.".to_string())?;
+    img.save(&out_path)
+        .map_err(|e| format!("Không thể lưu ảnh chụp: {e}"))?;
+    Ok(out_path)
+}
 
 /// Strip video file extension to display a clean human-friendly movie title.
 pub fn clean_movie_title(path: &Path) -> String {

@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.5.1`
+# Fluent Media Player `v3.5.2`
 
 **Thư viện phim cục bộ & Trình phát video chuẩn Windows x64 — Viết hoàn toàn bằng Rust.**
 
 🇻🇳 **Tiếng Việt** | 🇬🇧 [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/Phiên%20bản-3.5.1-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Phiên%20bản-3.5.2-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Nền%20tảng-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/Giấy%20phép-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,12 +21,12 @@
 
 ---
 
-## Tính năng nổi bật (`v3.5.1`)
+## Tính năng nổi bật (`v3.5.2`)
 
 ### 1. Thư viện phim thông minh (100% Offline)
 - **Tự động gom Bộ phim (Series / Season Grouping):** Tự nhận diện cấu trúc thư mục mùa (`Frieren\SS1`, `Season 2`, `OVA`…) và tên tập (`Tập 24`, `Phần 2 - Tập 38`, `S01E05`, `EP12`…) để gom gọn thành **Thẻ Bộ phim** kèm trang **Chi tiết bộ phim** có lọc theo mùa và nút `Tiếp tục xem`. Phim lẻ vẫn hiển thị độc lập; có thể bật/tắt nhanh chế độ `Gom theo bộ`.
 - **Danh sách Yêu thích (Favorites):** Gắn sao các bộ phim tâm đắc qua menu chuột phải, hiển thị huy hiệu nổi bật trên thẻ và lọc tức thì tại tab **`Yêu thích`** (lưu bền vững trong SQLite).
-- **Hero Slideshow 85% điện ảnh:** Banner nổi bật với chuyển cảnh crossfade + Ken Burns mượt mà, gradient nội suy GPU (`egui::Mesh` không vệt bậc thang), hiển thị đầy đủ định dạng, dung lượng, độ phân giải và thời lượng.
+- **Hero Slideshow điện ảnh (65% chuẩn Netflix):** Banner lớn nổi bật với chuyển cảnh crossfade + Ken Burns mượt mà, gradient nội suy GPU (`egui::Mesh` không vệt bậc thang), vẫn giữ ló hàng phim đầu tiên ở mép dưới để chọn nhanh.
 - **Tự động theo dõi thư mục (Windows Native Folder Watcher):** Tự động phát hiện khi bạn tải thêm tập mới, đổi tên hoặc xóa video trong các thư mục nguồn và cập nhật thư viện tức thì mà không cần bấm "Quét lại".
 - **Tìm kiếm & Bộ lọc nâng cao:** Tìm kiếm tức thì, lọc trạng thái (`Tất cả`, `Yêu thích`, `Đang xem`, `Chưa xem`, `Đã xem`), sắp xếp đa tiêu chí (`Tên A–Z`, `Dung lượng`, `Thời lượng`, `Ngày thêm`, `Ngày sửa đổi`, `Xem gần đây`), **Popover Bộ lọc nâng cao** (Định dạng, Độ phân giải, Dung lượng) và chuyển đổi linh hoạt **Lưới (Grid) / Danh sách (List)**.
 - **Quản lý tệp an toàn:** Đổi tên trực tiếp, bỏ khỏi danh sách (không xóa file), đưa vào **Thùng rác Windows**, mở vị trí tệp trong **Explorer** và xem **Thuộc tính video 4 tab** (`Chung`, `Video`, `Âm thanh`, `Phụ đề`).
@@ -52,8 +52,7 @@
   - **Video Fullscreen (`F` / Đúp chuột):** Tràn viền chuẩn Windows 11 (`DWMWCP_DONOTROUND`) với HUD mờ mượt đầy đủ nút Tốc độ, Phụ đề, Lặp tập, Chụp ảnh và vạch Chapter, tự ẩn sau 2.5s.
   - **Player Fullscreen (`Shift + F`):** Toàn màn hình không viền nhưng vẫn giữ nguyên **Danh sách tập** và đầy đủ thanh điều khiển.
 - **Danh sách tập (Sidebar) thông minh:**
-  - Kéo giãn độ rộng linh hoạt (`248px – 420px`), hỗ trợ **2 chế độ hiển thị** (`Đầy đủ` / `Gọn`), tự động gom nút vào Dropdown khi hẹp.
-  - **Tự thu gọn mượt sau 10 giây không tương tác** để nhường tối đa không gian cho khung phim; rê chuột lại là tự bung về kích thước ban đầu.
+  - Kéo giãn độ rộng ổn định (`248px – 420px`, không tự co giãn làm lệch khung phim khi đang xem), hỗ trợ **2 chế độ hiển thị** (`Đầy đủ` / `Gọn`) và tự động gom nút vào Dropdown khi hẹp.
 - **Floating Mini Player (Picture-in-Picture):** Cửa sổ video thu nhỏ luôn nổi trên cùng, hỗ trợ chỉnh âm lượng bằng con lăn chuột.
 - **Phím Media phần cứng:** Hỗ trợ nút `Play/Pause`, `Next`, `Previous`, `Stop` từ bàn phím và tai nghe Bluetooth.
 

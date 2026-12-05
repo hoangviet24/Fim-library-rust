@@ -9,6 +9,7 @@ use crate::ui::marquee::MarqueeState;
 use crate::ui::theme::{
     border_subtle, circle_accent_button, clickable_seek_slider_with_chapters,
     clickable_volume_slider, ghost_bar_button, COLOR_ACCENT, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+    COLOR_TEXT_SECONDARY,
 };
 use crate::utils::format_time_ms;
 
@@ -93,9 +94,9 @@ impl ControlsBarState {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
 
-                // Row 1: Video Title with Horizontal Marquee (never clips or distorts surrounding controls)
+                // Row 1: Video Title (calm neutral icon & hover-activated marquee so it never distracts below subtitles)
                 ui.horizontal(|ui| {
-                    ui.add(Icon::Film.image(14.0, COLOR_ACCENT));
+                    ui.add(Icon::Film.image(14.0, COLOR_TEXT_SECONDARY));
                     let display_title = if props.title.trim().is_empty() {
                         "Chưa phát video"
                     } else {
@@ -105,7 +106,7 @@ impl ControlsBarState {
                         ui,
                         display_title,
                         FontId::proportional(13.0),
-                        Color32::from_rgb(0xEC, 0xEC, 0xF0),
+                        COLOR_TEXT_PRIMARY,
                         Some(Color32::from_rgb(0x14, 0x14, 0x16)),
                         20.0,
                     );
@@ -206,8 +207,8 @@ impl ControlsBarState {
                         COLOR_TEXT_PRIMARY,
                     )
                 });
-                // Guarantee speed button never truncates `1.0x`, `1.75x`, `0.75x`, etc.
-                let speed_btn_w = (speed_galley.size().x + 22.0).max(56.0);
+                // Fixed minimum 62px width guarantees zero horizontal jitter on adjacent buttons when toggling 1.0x <-> 1.75x
+                let speed_btn_w = (speed_galley.size().x + 22.0).max(62.0);
 
                 // Left Cluster: Volume + Percentage Readout
                 let left_w = 152.0f32.min(full_w * 0.30);

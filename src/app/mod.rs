@@ -250,7 +250,6 @@ pub struct FluentPlayerApp {
     is_playlist_visible: bool,
     playlist_width: f32,
     playlist_density: PlaylistDensity,
-    playlist_last_active: Instant,
     is_popout_open: bool,
 
     modals: ModalManager,
@@ -386,7 +385,6 @@ impl FluentPlayerApp {
             is_playlist_visible: true,
             playlist_width: 345.0,
             playlist_density: PlaylistDensity::Comfortable,
-            playlist_last_active: Instant::now(),
             is_popout_open: false,
             modals,
             settings_modal: SettingsModalState::default(),
@@ -1151,19 +1149,6 @@ impl FluentPlayerApp {
         );
     }
 
-    fn cycle_speed(&mut self) {
-        const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-        let cur = self.player.rate();
-        let next = SPEEDS
-            .iter()
-            .copied()
-            .find(|&s| s > cur + 0.05)
-            .unwrap_or(SPEEDS[0]);
-        self.player.set_rate(next);
-        self.osd_toast
-            .show(Icon::Sparkles, format!("Tốc độ: {:.2}x", next));
-    }
-
     fn cycle_subtitle(&mut self) {
         if self.cached_sub_tracks.is_empty() {
             self.osd_toast
@@ -1479,9 +1464,6 @@ impl FluentPlayerApp {
                 KeyCmd::Next => self.play_next(ctx),
                 KeyCmd::TogglePlaylist => {
                     self.is_playlist_visible = !self.is_playlist_visible;
-                    if self.is_playlist_visible {
-                        self.playlist_last_active = Instant::now();
-                    }
                 }
                 KeyCmd::Speed(d) => {
                     self.player.adjust_rate(d);
@@ -1942,7 +1924,11 @@ impl FluentPlayerApp {
                     if muted { "Đã tắt tiếng" } else { "Đã mở tiếng" },
                 );
             }
-            OverlayAction::CycleSpeed => self.cycle_speed(),
+            OverlayAction::SpeedChanged(spd) => {
+                self.player.set_rate(spd);
+                self.osd_toast
+                    .show(Icon::Sparkles, format!("Tốc độ: {:.2}x", spd));
+            }
             OverlayAction::CycleSubtitle => self.cycle_subtitle(),
             OverlayAction::ToggleLoop => self.toggle_loop(),
             OverlayAction::TakeScreenshot => self.capture_screenshot(),
@@ -2172,6 +2158,7 @@ impl eframe::App for FluentPlayerApp {
                         );
                     }
 
+                    let speed_menu_was_open = self.main_overlay.speed_menu_open;
                     self.main_overlay.update_frame(
                         ctx,
                         window_focused && !any_modal_open,
@@ -2193,7 +2180,8 @@ impl eframe::App for FluentPlayerApp {
                         self.is_looping,
                         &chapter_pcts,
                     );
-                    let ov_clicked = ov_act.is_some();
+                    let ov_clicked =
+                        ov_act.is_some() || speed_menu_was_open || self.main_overlay.speed_menu_open;
                     if let Some(a) = ov_act {
                         self.apply_overlay_action(ctx, a);
                     }
@@ -2275,10 +2263,7 @@ impl eframe::App for FluentPlayerApp {
                                 .inner_margin(egui::Margin::symmetric(14, 12)),
                         )
                         .show(ctx, |ui| {
-                            // Smooth slide & fade + 10-second idle auto-compact for the right-side Playlist Sidebar
-                            const SIDEBAR_IDLE_SECS: f32 = 10.0;
-                            const SIDEBAR_IDLE_COMPACT_W: f32 = 260.0;
-
+                            // Smooth slide & fade for the right-side Playlist Sidebar (stable width — never auto-resizes mid-movie!)
                             let slide_t = ctx.animate_bool_with_time(
                                 egui::Id::new("fmp_playlist_sidebar_anim"),
                                 self.is_playlist_visible,
@@ -2288,32 +2273,8 @@ impl eframe::App for FluentPlayerApp {
                                 let ease = slide_t * slide_t * (3.0 - 2.0 * slide_t);
                                 let fully_open = self.is_playlist_visible && slide_t >= 0.995;
                                 let user_w = self.playlist_width.clamp(248.0, 420.0);
-
-                                // Auto-compact ONLY after 10 seconds of zero interaction with the sidebar
-                                let idle_elapsed = self.playlist_last_active.elapsed().as_secs_f32();
-                                let can_auto_compact = fully_open
-                                    && is_playing
-                                    && user_w > SIDEBAR_IDLE_COMPACT_W + 6.0
-                                    && !ctx.wants_keyboard_input()
-                                    && self.playlist.search_query().is_empty();
-                                let is_idle_compact =
-                                    can_auto_compact && idle_elapsed >= SIDEBAR_IDLE_SECS;
-                                if can_auto_compact && !is_idle_compact {
-                                    let wait_secs = (SIDEBAR_IDLE_SECS - idle_elapsed).max(0.05);
-                                    ctx.request_repaint_after(Duration::from_secs_f32(wait_secs));
-                                }
-
-                                let idle_t = ctx.animate_bool_with_time(
-                                    egui::Id::new("fmp_playlist_idle_compact_anim"),
-                                    is_idle_compact,
-                                    0.32,
-                                );
-                                let idle_ease = idle_t * idle_t * (3.0 - 2.0 * idle_t);
-                                let effective_w =
-                                    user_w + (SIDEBAR_IDLE_COMPACT_W - user_w) * idle_ease;
-                                let anim_w = (effective_w * ease).max(1.0);
+                                let anim_w = (user_w * ease).max(1.0);
                                 let left_margin = (12.0 * ease).round() as i8;
-                                let allow_user_resize = fully_open && idle_t <= 0.005;
 
                                 let mut panel = egui::SidePanel::right("fmp_right_playlist_panel")
                                     .frame(
@@ -2326,7 +2287,7 @@ impl eframe::App for FluentPlayerApp {
                                                 bottom: 0,
                                             }),
                                     );
-                                panel = if allow_user_resize {
+                                panel = if fully_open {
                                     panel
                                         .resizable(true)
                                         .default_width(user_w)
@@ -2348,7 +2309,7 @@ impl eframe::App for FluentPlayerApp {
                                         Some(ui.new_child(egui::UiBuilder::new().max_rect(
                                             egui::Rect::from_min_size(
                                                 clip.min,
-                                                vec2((effective_w - 12.0).max(180.0), clip.height()),
+                                                vec2((user_w - 12.0).max(180.0), clip.height()),
                                             ),
                                         )))
                                     };
@@ -2361,23 +2322,17 @@ impl eframe::App for FluentPlayerApp {
                                         &mut self.playlist_density,
                                     );
                                     if self.playlist.current_group() != prev_grp {
-                                        self.playlist_last_active = Instant::now();
                                         self.queue_missing_thumbnails_for_current_group(ctx);
                                     }
                                 });
 
-                                // Detect any pointer hover / click / drag inside sidebar (including its resize divider)
                                 let ptr_in_sidebar = ctx.input(|i| {
                                     i.pointer.latest_pos().is_some_and(|p| {
                                         panel_resp.response.rect.expand2(vec2(10.0, 0.0)).contains(p)
                                     })
                                 });
                                 let ptr_dragging = ctx.input(|i| i.pointer.any_down());
-                                if ptr_in_sidebar || sidebar_action.is_some() {
-                                    self.playlist_last_active = Instant::now();
-                                }
-                                // Only persist width when the user actively drags the resize divider
-                                if allow_user_resize && ptr_dragging && ptr_in_sidebar {
+                                if fully_open && ptr_dragging && ptr_in_sidebar {
                                     self.playlist_width =
                                         panel_resp.response.rect.width().clamp(248.0, 420.0);
                                 }
@@ -2515,9 +2470,6 @@ impl eframe::App for FluentPlayerApp {
                                     });
                                     if toggle_pl_top {
                                         self.is_playlist_visible = !self.is_playlist_visible;
-                                        if self.is_playlist_visible {
-                                            self.playlist_last_active = Instant::now();
-                                        }
                                     }
                                     if exit_player_fs_top {
                                         self.exit_fullscreen(ctx);
@@ -2713,9 +2665,6 @@ impl eframe::App for FluentPlayerApp {
                             ControlsAction::OpenPopout => self.open_popout(ctx),
                             ControlsAction::TogglePlaylist => {
                                 self.is_playlist_visible = !self.is_playlist_visible;
-                                if self.is_playlist_visible {
-                                    self.playlist_last_active = Instant::now();
-                                }
                             }
                         }
                     }

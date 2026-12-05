@@ -13,17 +13,17 @@ use crate::ui::icons::{paint_icon_with_text, Icon};
 pub const COLOR_BG_APP: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0D);
 pub const COLOR_BG_CARD: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
 pub const COLOR_BG_ELEVATED: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
-pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(0x26, 0x28, 0x2E);
-pub const COLOR_BG_INPUT: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1D);
-pub const COLOR_BG_SELECTED_EPISODE: Color32 = Color32::from_rgb(0x1E, 0x28, 0x33);
+pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(0x25, 0x25, 0x28);
+pub const COLOR_BG_INPUT: Color32 = Color32::from_rgb(0x19, 0x19, 0x1B);
+pub const COLOR_BG_SELECTED_EPISODE: Color32 = Color32::from_rgb(0x18, 0x24, 0x30);
 
 pub const COLOR_ACCENT: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
 pub const COLOR_ACCENT_HOVER: Color32 = Color32::from_rgb(0x18, 0x88, 0xE5);
 pub const COLOR_ACCENT_PRESSED: Color32 = Color32::from_rgb(0x00, 0x5A, 0x9E);
 
-pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
-pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xB4, 0xB8, 0xC0);
-pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x78, 0x7D, 0x86);
+pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF4);
+pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xAA, 0xAA, 0xB2);
+pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x7A, 0x7A, 0x82);
 
 pub const COLOR_SUCCESS: Color32 = Color32::from_rgb(0x10, 0x7C, 0x41);
 pub const COLOR_DANGER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
@@ -73,9 +73,9 @@ pub const GLASS_PILL_FILL: Color32 = Color32::from_rgba_premultiplied(14, 14, 14
 pub const GLASS_PILL_ACTIVE: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
 pub const GLASS_BORDER: Color32 = Color32::from_rgba_premultiplied(15, 15, 15, 15);
 pub const GLASS_BORDER_BRIGHT: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
-pub const WHITE_CTA_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const WHITE_CTA_HOVER: Color32 = Color32::from_rgb(0xEA, 0xEA, 0xEE);
-pub const WHITE_CTA_FG: Color32 = Color32::from_rgb(0x10, 0x10, 0x12);
+pub const WHITE_CTA_BG: Color32 = Color32::from_rgb(0xEA, 0xEA, 0xEE);
+pub const WHITE_CTA_HOVER: Color32 = Color32::from_rgb(0xF6, 0xF6, 0xF9);
+pub const WHITE_CTA_FG: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
 pub const SKY_AMBIENT_TOP: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
 pub const SKY_AMBIENT_MID: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
 pub const SKY_AMBIENT_BOT: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0C);
@@ -641,4 +641,196 @@ pub fn circle_accent_button(
     }
     icon.paint(ui, rect.center(), icon_px, Color32::WHITE);
     resp
+}
+
+/// Custom Fluent Dark pill dropdown selector (replaces clunky default rectangular `egui::ComboBox`).
+/// Returns `Some(selected_index)` when the user picks an item.
+pub fn fluent_pill_dropdown(
+    ui: &mut Ui,
+    id_salt: &str,
+    icon: Option<Icon>,
+    selected_text: &str,
+    width: f32,
+    height: f32,
+    options: &[String],
+    current_index: Option<usize>,
+) -> Option<usize> {
+    let popup_id = egui::Id::new(("fmp_pill_dd_open", id_salt));
+    let is_open = ui.ctx().memory(|m| m.data.get_temp::<bool>(popup_id).unwrap_or(false));
+
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let rad = (height * 0.5).round() as u8;
+    let bg = if is_open {
+        Color32::from_rgba_unmultiplied(0, 120, 212, 42)
+    } else if resp.hovered() {
+        Color32::from_rgb(0x22, 0x22, 0x26)
+    } else {
+        Color32::from_rgb(0x18, 0x18, 0x1B)
+    };
+    let border = if is_open {
+        border_focus()
+    } else if resp.hovered() {
+        border_strong()
+    } else {
+        border_subtle()
+    };
+
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(rad), bg);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(rad),
+        Stroke::new(0.75_f32, border),
+        StrokeKind::Inside,
+    );
+
+    let mut text_left = rect.left() + 11.0;
+    if let Some(ic) = icon {
+        ic.paint(ui, pos2(rect.left() + 15.0, rect.center().y), 13.5, COLOR_TEXT_SECONDARY);
+        text_left = rect.left() + 27.0;
+    }
+
+    // Crisp vector chevron on the right
+    let chev_cx = rect.right() - 13.0;
+    let chev_cy = rect.center().y;
+    let chev_col = if is_open || resp.hovered() {
+        COLOR_TEXT_PRIMARY
+    } else {
+        COLOR_TEXT_SECONDARY
+    };
+    if is_open {
+        p.line_segment(
+            [pos2(chev_cx - 3.5, chev_cy + 1.5), pos2(chev_cx, chev_cy - 2.0)],
+            Stroke::new(1.35_f32, chev_col),
+        );
+        p.line_segment(
+            [pos2(chev_cx, chev_cy - 2.0), pos2(chev_cx + 3.5, chev_cy + 1.5)],
+            Stroke::new(1.35_f32, chev_col),
+        );
+    } else {
+        p.line_segment(
+            [pos2(chev_cx - 3.5, chev_cy - 1.5), pos2(chev_cx, chev_cy + 2.0)],
+            Stroke::new(1.35_f32, chev_col),
+        );
+        p.line_segment(
+            [pos2(chev_cx, chev_cy + 2.0), pos2(chev_cx + 3.5, chev_cy - 1.5)],
+            Stroke::new(1.35_f32, chev_col),
+        );
+    }
+
+    let text_clip = Rect::from_min_max(
+        pos2(text_left, rect.top() + 2.0),
+        pos2((rect.right() - 24.0).max(text_left + 16.0), rect.bottom() - 2.0),
+    );
+    p.with_clip_rect(text_clip).text(
+        pos2(text_left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        selected_text,
+        egui::FontId::proportional(12.0),
+        COLOR_TEXT_PRIMARY,
+    );
+
+    let mut next_open = is_open;
+    if resp.clicked() {
+        next_open = !is_open;
+    }
+
+    let mut chosen = None;
+    if next_open {
+        let screen = ui.ctx().screen_rect();
+        let pop_w = width.max(176.0);
+        let max_pop_h = 260.0_f32;
+        let pop_x = rect
+            .left()
+            .clamp(screen.left() + 8.0, (screen.right() - pop_w - 8.0).max(8.0));
+        let pop_y = if rect.bottom() + 6.0 + 180.0 > screen.bottom() {
+            (rect.top() - 6.0 - (options.len() as f32 * 30.0 + 14.0).min(max_pop_h)).max(8.0)
+        } else {
+            rect.bottom() + 6.0
+        };
+
+        let mut close_menu = false;
+        let area_resp = egui::Area::new(egui::Id::new(("fmp_pill_dd_area", id_salt)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(pop_x, pop_y))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(0x17, 0x17, 0x1A))
+                    .stroke(Stroke::new(0.75_f32, border_strong()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(6))
+                    .shadow(shadow_popup())
+                    .show(ui, |ui| {
+                        ui.set_width(pop_w - 12.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(max_pop_h)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (idx, opt) in options.iter().enumerate() {
+                                    let is_sel = current_index == Some(idx);
+                                    let (r_item, item_resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 28.0),
+                                        Sense::click(),
+                                    );
+                                    if item_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let row_bg = if is_sel {
+                                        Color32::from_rgba_unmultiplied(0, 120, 212, 46)
+                                    } else if item_resp.hovered() {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    if row_bg != Color32::TRANSPARENT {
+                                        ui.painter()
+                                            .rect_filled(r_item, CornerRadius::same(7), row_bg);
+                                    }
+                                    if is_sel {
+                                        Icon::Check.paint(
+                                            ui,
+                                            pos2(r_item.right() - 14.0, r_item.center().y),
+                                            13.0,
+                                            COLOR_ACCENT_HOVER,
+                                        );
+                                    }
+                                    let lbl_clip = Rect::from_min_max(
+                                        pos2(r_item.left() + 10.0, r_item.top()),
+                                        pos2(r_item.right() - 26.0, r_item.bottom()),
+                                    );
+                                    ui.painter().with_clip_rect(lbl_clip).text(
+                                        pos2(r_item.left() + 10.0, r_item.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        opt,
+                                        egui::FontId::proportional(12.0),
+                                        if is_sel {
+                                            Color32::WHITE
+                                        } else {
+                                            COLOR_TEXT_PRIMARY
+                                        },
+                                    );
+                                    if item_resp.clicked() {
+                                        chosen = Some(idx);
+                                        close_menu = true;
+                                    }
+                                }
+                            });
+                    });
+            });
+
+        let clicked_outside = ui.input(|i| i.pointer.any_pressed())
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| {
+                !area_resp.response.rect.contains(pt) && !rect.contains(pt)
+            });
+        if close_menu || clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            next_open = false;
+        }
+    }
+
+    ui.ctx().memory_mut(|m| m.data.insert_temp(popup_id, next_open));
+    chosen
 }

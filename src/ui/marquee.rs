@@ -68,7 +68,8 @@ impl MarqueeState {
             return;
         }
 
-        // Long title: smooth marquee with 1.8s pause at start and hover pause
+        // Calm stationary title by default (zero peripheral distraction while reading subtitles!).
+        // Smoothly scrolls ONLY when the user hovers over the title to inspect a long filename.
         let dt = now.saturating_duration_since(self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
 
@@ -76,17 +77,20 @@ impl MarqueeState {
         let cycle = text_w + gap;
 
         if resp.hovered() {
-            // Freeze offset while user hovers to read
-        } else if now >= self.pause_until {
-            self.offset_px += 40.0 * dt; // 40 px/s smooth scroll matching 1px / 25ms
-            if self.offset_px >= cycle {
-                self.offset_px = 0.0;
-                self.pause_until = now + Duration::from_millis(1800);
+            if now >= self.pause_until {
+                self.offset_px += 42.0 * dt;
+                if self.offset_px >= cycle {
+                    self.offset_px = 0.0;
+                    self.pause_until = now + Duration::from_millis(900);
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(25));
+            } else {
+                let wait = self.pause_until.saturating_duration_since(now);
+                ui.ctx().request_repaint_after(wait.min(Duration::from_millis(80)));
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(25));
-        } else {
-            let wait = self.pause_until.saturating_duration_since(now);
-            ui.ctx().request_repaint_after(wait.min(Duration::from_millis(100)));
+        } else if self.offset_px > 0.0 {
+            self.offset_px = 0.0;
+            self.pause_until = now + Duration::from_millis(250);
         }
 
         let y = rect.center().y - galley.size().y * 0.5;

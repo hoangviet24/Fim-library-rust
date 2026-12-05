@@ -54,15 +54,17 @@ pub(super) fn render_hero_slideshow(
 
     let banner_w = ui.available_width().max(320.0);
     let viewport_h = ui.ctx().screen_rect().height().max(480.0);
+    // Netflix desktop sweet spot (65% viewport height): cinematic billboard while keeping
+    // the Library header & top of the first movie row peeking cleanly at the bottom edge.
     let banner_h = if any_artwork {
-        ((viewport_h - 108.0) * 0.85).clamp(360.0, 740.0)
+        ((viewport_h - 116.0) * 0.65).clamp(310.0, 560.0)
     } else {
-        180.0
+        172.0
     };
     let (rect, banner_resp) =
         ui.allocate_exact_size(vec2(banner_w, banner_h), Sense::hover());
 
-    let slide_interval = Duration::from_millis(6500);
+    let slide_interval = Duration::from_millis(9000);
     if count > 1 && !banner_resp.hovered() {
         let elapsed = state.slide_started_at.elapsed();
         if elapsed >= slide_interval {
@@ -80,10 +82,10 @@ pub(super) fn render_hero_slideshow(
         ui.ctx().request_repaint();
     }
     let ken_burns =
-        1.0 + (state.slide_started_at.elapsed().as_secs_f32() / 6.5).clamp(0.0, 1.0) * 0.035;
+        1.0 + (state.slide_started_at.elapsed().as_secs_f32() / 9.0).clamp(0.0, 1.0) * 0.020;
 
     let painter = ui.painter().with_clip_rect(rect);
-    let radius = CornerRadius::same(18);
+    let radius = CornerRadius::same(16);
     painter.rect_filled(rect, radius, Color32::from_rgb(0x14, 0x14, 0x17));
 
     let prev_tex = state
@@ -187,7 +189,7 @@ pub(super) fn render_hero_slideshow(
     );
     content_ui.spacing_mut().item_spacing.y = 9.0;
 
-    // Action Buttons Row: Crisp White Pill `"▶ Phát ngay"` + Frosted Glass Pill `"Thuộc tính"`
+    // Action Buttons Row: Unified Fluent Blue `"▶ Phát ngay"` + Frosted Glass `"Thuộc tính"`
     content_ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let play_lbl = if pct > 1.0 && pct < 90.0 {
@@ -199,15 +201,15 @@ pub(super) fn render_hero_slideshow(
             ui,
             Icon::Play,
             play_lbl,
-            vec2(134.0, 38.0),
+            vec2(134.0, 36.0),
             IconButtonStyle {
-                fill: WHITE_CTA_BG,
-                hover_fill: WHITE_CTA_HOVER,
+                fill: COLOR_ACCENT,
+                hover_fill: COLOR_ACCENT_HOVER,
                 stroke: Stroke::NONE,
-                fg: WHITE_CTA_FG,
-                font_px: 13.5,
-                icon_px: 16.0,
-                radius: 19,
+                fg: Color32::WHITE,
+                font_px: 13.0,
+                icon_px: 15.5,
+                radius: 18,
             },
         )
         .clicked()
@@ -219,15 +221,15 @@ pub(super) fn render_hero_slideshow(
             ui,
             Icon::InformationCircle,
             "Thuộc tính",
-            vec2(118.0, 38.0),
+            vec2(116.0, 36.0),
             IconButtonStyle {
-                fill: Color32::from_rgba_unmultiplied(24, 24, 28, 175),
-                hover_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                fill: Color32::from_rgba_unmultiplied(24, 24, 28, 190),
+                hover_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 32),
                 stroke: Stroke::new(0.75_f32, GLASS_BORDER_BRIGHT),
                 fg: Color32::WHITE,
-                font_px: 13.0,
+                font_px: 12.5,
                 icon_px: 15.0,
-                radius: 19,
+                radius: 18,
             },
         )
         .clicked()
@@ -240,12 +242,12 @@ pub(super) fn render_hero_slideshow(
     let meta_line = build_item_meta_summary(cur_item, true);
     content_ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add(Icon::Folder.image(13.5, Color32::from_rgba_unmultiplied(220, 232, 250, 220)));
+        ui.add(Icon::Folder.image(13.5, COLOR_TEXT_SECONDARY));
         ui.add(
             egui::Label::new(
                 RichText::new(meta_line)
                     .size(12.5)
-                    .color(Color32::from_rgba_unmultiplied(220, 232, 250, 225)),
+                    .color(COLOR_TEXT_SECONDARY),
             )
             .truncate(),
         );
@@ -256,7 +258,7 @@ pub(super) fn render_hero_slideshow(
         .add(
             egui::Label::new(
                 RichText::new(&cur_item.display_name)
-                    .size(27.0)
+                    .size(25.0)
                     .strong()
                     .color(Color32::WHITE),
             )

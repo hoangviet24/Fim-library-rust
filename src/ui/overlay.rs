@@ -6,13 +6,13 @@ use egui::{
 };
 
 use crate::player::SegmentPrompt;
-use crate::ui::controls::format_speed_label;
+use crate::ui::controls::{format_speed_label, PLAYBACK_SPEEDS};
 use crate::ui::icons::{paint_icon_with_text, Icon};
 use crate::ui::marquee::MarqueeState;
 use crate::ui::theme::{
-    circle_accent_button, clickable_seek_slider, clickable_seek_slider_with_chapters,
-    clickable_volume_slider, paint_vertical_gradient, COLOR_ACCENT, WHITE_CTA_BG, WHITE_CTA_FG,
-    WHITE_CTA_HOVER,
+    border_strong, circle_accent_button, clickable_seek_slider,
+    clickable_seek_slider_with_chapters, clickable_volume_slider, paint_vertical_gradient,
+    shadow_popup, COLOR_ACCENT, COLOR_ACCENT_HOVER, COLOR_TEXT_PRIMARY,
 };
 use crate::utils::format_time_ms;
 
@@ -39,7 +39,7 @@ pub enum OverlayAction {
     SeekPercentage(f32),
     VolumeChanged(i32),
     ToggleMute,
-    CycleSpeed,
+    SpeedChanged(f32),
     CycleSubtitle,
     ToggleLoop,
     TakeScreenshot,
@@ -139,6 +139,7 @@ pub struct OverlayController {
     activation_cursor_pos: Option<Pos2>,
     last_pointer_pos: Option<Pos2>,
     pub is_slider_dragging: bool,
+    pub speed_menu_open: bool,
     pub fs_marquee: MarqueeState,
 }
 
@@ -152,6 +153,7 @@ impl Default for OverlayController {
             activation_cursor_pos: None,
             last_pointer_pos: None,
             is_slider_dragging: false,
+            speed_menu_open: false,
             fs_marquee: MarqueeState::default(),
         }
     }
@@ -167,6 +169,7 @@ impl OverlayController {
     pub fn hide_immediately(&mut self, mark_deactivated: bool) {
         self.visible = false;
         self.is_slider_dragging = false;
+        self.speed_menu_open = false;
         if mark_deactivated {
             self.awaiting_user_interaction = true;
             self.activation_cursor_pos = None;
@@ -240,7 +243,7 @@ impl OverlayController {
         }
 
         if self.visible {
-            if self.is_slider_dragging {
+            if self.is_slider_dragging || self.speed_menu_open {
                 self.last_activity = Instant::now();
             } else {
                 let elapsed = self.last_activity.elapsed();
@@ -601,9 +604,9 @@ impl OverlayController {
                         action = Some(OverlayAction::ToggleMute);
                     }
 
-                    // Fullscreen Speed Cycle Pill
+                    // Fullscreen Speed Selector Pill (matches Windowed ControlsBar popup 1:1)
                     let spd_lbl = format_speed_label(speed);
-                    let (sr, sresp) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::click());
+                    let (sr, sresp) = ui.allocate_exact_size(vec2(56.0, 24.0), Sense::click());
                     if sresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -611,7 +614,9 @@ impl OverlayController {
                     ui.painter().rect_filled(
                         sr,
                         CornerRadius::same(12),
-                        if boosted {
+                        if self.speed_menu_open {
+                            COLOR_ACCENT
+                        } else if boosted {
                             Color32::from_rgba_unmultiplied(0, 120, 212, 130)
                         } else if sresp.hovered() {
                             Color32::from_rgba_unmultiplied(255, 255, 255, 32)
@@ -626,9 +631,91 @@ impl OverlayController {
                         FontId::proportional(11.5),
                         Color32::WHITE,
                     );
-                    if sresp.on_hover_text("Đổi tốc độ phát ([ / ])").clicked() {
+                    if sresp.on_hover_text("Chọn tốc độ phát ([ / ])").clicked() {
                         self.last_activity = Instant::now();
-                        action = Some(OverlayAction::CycleSpeed);
+                        self.speed_menu_open = !self.speed_menu_open;
+                    }
+                    if self.speed_menu_open {
+                        let pop_w = 104.0_f32;
+                        let pop_h = (PLAYBACK_SPEEDS.len() as f32) * 28.0 + 16.0;
+                        let screen = ui.ctx().screen_rect();
+                        let pop_x = (sr.center().x - pop_w * 0.5)
+                            .clamp(screen.left() + 8.0, (screen.right() - pop_w - 8.0).max(8.0));
+                        let pop_y = (sr.top() - pop_h - 12.0).max(screen.top() + 8.0);
+                        let mut close_pop = false;
+                        let area_resp = egui::Area::new(egui::Id::new("fmp_fs_speed_popup"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(pos2(pop_x, pop_y))
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::NONE
+                                    .fill(Color32::from_rgb(0x17, 0x17, 0x1A))
+                                    .stroke(Stroke::new(0.75_f32, border_strong()))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(egui::Margin::same(6))
+                                    .shadow(shadow_popup())
+                                    .show(ui, |ui| {
+                                        ui.set_width(pop_w - 12.0);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        for &spd in PLAYBACK_SPEEDS {
+                                            let is_cur = (speed - spd).abs() < 0.01;
+                                            let (r_it, it_resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 26.0),
+                                                Sense::click(),
+                                            );
+                                            if it_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            let row_bg = if is_cur {
+                                                Color32::from_rgba_unmultiplied(0, 120, 212, 52)
+                                            } else if it_resp.hovered() {
+                                                Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            };
+                                            if row_bg != Color32::TRANSPARENT {
+                                                ui.painter().rect_filled(
+                                                    r_it,
+                                                    CornerRadius::same(7),
+                                                    row_bg,
+                                                );
+                                            }
+                                            if is_cur {
+                                                Icon::Check.paint(
+                                                    ui,
+                                                    pos2(r_it.right() - 12.0, r_it.center().y),
+                                                    12.0,
+                                                    COLOR_ACCENT_HOVER,
+                                                );
+                                            }
+                                            ui.painter().text(
+                                                pos2(r_it.left() + 10.0, r_it.center().y),
+                                                Align2::LEFT_CENTER,
+                                                format_speed_label(spd),
+                                                FontId::proportional(12.0),
+                                                if is_cur {
+                                                    Color32::WHITE
+                                                } else {
+                                                    COLOR_TEXT_PRIMARY
+                                                },
+                                            );
+                                            if it_resp.clicked() {
+                                                self.last_activity = Instant::now();
+                                                action = Some(OverlayAction::SpeedChanged(spd));
+                                                close_pop = true;
+                                            }
+                                        }
+                                    });
+                            });
+                        let clicked_outside = ui.input(|i| i.pointer.any_pressed())
+                            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| {
+                                !area_resp.response.rect.contains(pt) && !sr.contains(pt)
+                            });
+                        if close_pop
+                            || clicked_outside
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            self.speed_menu_open = false;
+                        }
                     }
 
                     // Fullscreen Subtitle Track Cycle Button
@@ -890,9 +977,9 @@ pub fn render_segment_prompt(
                 skip_rect,
                 CornerRadius::same(19),
                 if s_resp.hovered() {
-                    WHITE_CTA_HOVER
+                    COLOR_ACCENT_HOVER
                 } else {
-                    WHITE_CTA_BG
+                    COLOR_ACCENT
                 },
             );
             paint_icon_with_text(
@@ -902,7 +989,7 @@ pub fn render_segment_prompt(
                 14.5,
                 "Bỏ qua Kết thúc",
                 FontId::proportional(12.5),
-                WHITE_CTA_FG,
+                Color32::WHITE,
             );
             if s_resp
                 .on_hover_text("Nhảy qua Ending để xem cảnh hậu truyện (Post-Credits)")
@@ -1028,7 +1115,7 @@ pub fn render_segment_prompt(
                 Color32::WHITE,
             );
 
-            // White Play Next Pill CTA
+            // Fluent Accent Play Next Pill CTA (unified primary accent, zero night-glare)
             let play_r = Rect::from_min_size(
                 pos2(info_l, card_rect.bottom() - 32.0),
                 vec2(106.0, 24.0),
@@ -1042,9 +1129,9 @@ pub fn render_segment_prompt(
                 play_r,
                 CornerRadius::same(12),
                 if play_resp.hovered() {
-                    WHITE_CTA_HOVER
+                    COLOR_ACCENT_HOVER
                 } else {
-                    WHITE_CTA_BG
+                    COLOR_ACCENT
                 },
             );
             paint_icon_with_text(
@@ -1054,7 +1141,7 @@ pub fn render_segment_prompt(
                 11.5,
                 "Phát ngay",
                 FontId::proportional(11.5),
-                WHITE_CTA_FG,
+                Color32::WHITE,
             );
             if play_resp.clicked() {
                 result = Some(SegmentPromptAction::PlayNextEpisode);

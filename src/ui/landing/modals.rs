@@ -125,7 +125,7 @@ pub(super) fn render_empty_welcome(
         card_ui.label(
             RichText::new("Thêm thư mục phim để tạo Thư viện, hoặc kéo thả tệp video để phát ngay")
                 .font(FontId::proportional(13.0))
-                .color(Color32::from_rgba_unmultiplied(222, 234, 252, 225)),
+                .color(COLOR_TEXT_SECONDARY),
         );
         card_ui.add_space(20.0);
 
@@ -140,10 +140,10 @@ pub(super) fn render_empty_welcome(
                 "Thêm Thư Mục Phim",
                 vec2(188.0, 40.0),
                 IconButtonStyle {
-                    fill: WHITE_CTA_BG,
-                    hover_fill: WHITE_CTA_HOVER,
+                    fill: COLOR_ACCENT,
+                    hover_fill: COLOR_ACCENT_HOVER,
                     stroke: Stroke::NONE,
-                    fg: WHITE_CTA_FG,
+                    fg: Color32::WHITE,
                     font_px: 13.0,
                     icon_px: 17.0,
                     radius: 20,
@@ -209,7 +209,7 @@ pub(super) fn render_empty_welcome(
                         }
 
                         let bg = if hovered {
-                            Color32::from_rgba_unmultiplied(36, 56, 86, 185)
+                            Color32::from_rgb(0x22, 0x22, 0x26)
                         } else {
                             GLASS_SHELL_FILL
                         };
@@ -218,7 +218,7 @@ pub(super) fn render_empty_welcome(
                         ui.painter().rect_stroke(
                             row_rect,
                             CornerRadius::same(12),
-                            Stroke::new(1.0_f32, if hovered { GLASS_BORDER_BRIGHT } else { GLASS_BORDER }),
+                            Stroke::new(0.75_f32, if hovered { GLASS_BORDER_BRIGHT } else { GLASS_BORDER }),
                             StrokeKind::Inside,
                         );
 
@@ -231,7 +231,7 @@ pub(super) fn render_empty_welcome(
                         ui.painter().rect_filled(
                             btn_rect,
                             CornerRadius::same(13),
-                            if hovered { WHITE_CTA_BG } else { Color32::from_rgba_unmultiplied(255, 255, 255, 230) },
+                            if hovered { COLOR_ACCENT_HOVER } else { COLOR_ACCENT },
                         );
                         paint_icon_with_text(
                             ui,
@@ -240,7 +240,7 @@ pub(super) fn render_empty_welcome(
                             11.5,
                             "Tiếp tục",
                             FontId::proportional(11.5),
-                            WHITE_CTA_FG,
+                            Color32::WHITE,
                         );
 
                         let text_max_w = (btn_rect.left() - inner.left() - 10.0).max(40.0);
@@ -304,13 +304,14 @@ pub fn render_update_modal(
         .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
+        .title_bar(false)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .fixed_size(vec2(460.0, 260.0))
         .frame(
             Frame::NONE
                 .fill(COLOR_BG_APP)
-                .stroke(Stroke::new(1.0_f32, border_strong()))
-                .corner_radius(CornerRadius::same(RADIUS_XL))
+                .stroke(Stroke::new(0.75_f32, border_strong()))
+                .corner_radius(CornerRadius::same(16))
                 .inner_margin(egui::Margin::same(18))
                 .shadow(shadow_popup()),
         )

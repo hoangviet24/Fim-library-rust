@@ -374,12 +374,14 @@ pub fn render_library_home(
     );
     shell_ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
 
-    // ---------------- TOP GLASS HEADER BAR ----------------
+    // ---------------- TOP GLASS HEADER BAR (Responsive: collapses tabs & actions into dropdowns when narrow) ----------------
+    let header_w = shell_ui.available_width();
+    let compact_tabs = header_w < 1040.0;
     shell_ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
 
         // Left: Pill Search Input (VisionOS style)
-        let search_w = (ui.available_width() * 0.25).clamp(165.0, 250.0);
+        let search_w = (header_w * 0.24).clamp(158.0, 240.0);
         let search_id = Id::new("fmp_lib_search_input");
         let search_focused = ctx.memory(|m| m.has_focus(search_id));
         Frame::NONE
@@ -433,26 +435,176 @@ pub fn render_library_home(
                 });
             });
 
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
-        // Center: Luminous Filter Tabs (Movies / TV series style)
-        for (f, label) in [
+        // Center: Luminous Filter Tabs (or sleek Pill Dropdown when window is narrow)
+        let filter_items = [
             (LibraryFilter::All, "Tất cả"),
             (LibraryFilter::Favorites, "Yêu thích"),
             (LibraryFilter::InProgress, "Đang xem"),
             (LibraryFilter::Unwatched, "Chưa xem"),
             (LibraryFilter::Watched, "Đã xem"),
-        ] {
-            if glass_nav_tab(ui, label, state.filter == f) {
-                state.filter = f;
+        ];
+        if compact_tabs {
+            let cur_idx = filter_items
+                .iter()
+                .position(|(f, _)| *f == state.filter)
+                .unwrap_or(0);
+            let cur_lbl = filter_items[cur_idx].1;
+            let opts: Vec<String> = filter_items.iter().map(|(_, l)| (*l).to_string()).collect();
+            if let Some(chosen) = fluent_pill_dropdown(
+                ui,
+                "fmp_nav_filter_dd",
+                None,
+                cur_lbl,
+                122.0,
+                32.0,
+                &opts,
+                Some(cur_idx),
+            ) {
+                if let Some((f, _)) = filter_items.get(chosen) {
+                    state.filter = *f;
+                }
+            }
+        } else {
+            for (f, label) in filter_items {
+                if glass_nav_tab(ui, label, state.filter == f) {
+                    state.filter = f;
+                }
             }
         }
 
-        // Right: Primary Action Pills & App Badge
+        // Right: Primary Action Pills & Responsive Overflow Menu (never overlaps center tabs!)
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
 
-            if let Some(rel) = updater.has_available_update() {
+            if !show_left_rail {
+                // Compact overflow menu button (`☰`) holding Open File, Refresh, Settings & Update
+                let menu_id = Id::new("fmp_header_overflow_open");
+                let menu_open = ui
+                    .ctx()
+                    .memory(|m| m.data.get_temp::<bool>(menu_id).unwrap_or(false));
+                let has_upd = updater.has_available_update().is_some();
+                let (m_rect, m_resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                if m_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let m_bg = if menu_open {
+                    Color32::from_rgba_unmultiplied(0, 120, 212, 52)
+                } else if m_resp.hovered() {
+                    Color32::from_rgb(0x22, 0x22, 0x26)
+                } else {
+                    Color32::from_rgb(0x18, 0x18, 0x1B)
+                };
+                ui.painter().circle_filled(m_rect.center(), 16.0, m_bg);
+                ui.painter().circle_stroke(
+                    m_rect.center(),
+                    15.6,
+                    Stroke::new(
+                        0.75_f32,
+                        if menu_open { border_focus() } else { GLASS_BORDER },
+                    ),
+                );
+                Icon::Bars3.paint(ui, m_rect.center(), 16.0, Color32::WHITE);
+                if has_upd {
+                    ui.painter().circle_filled(
+                        pos2(m_rect.right() - 5.0, m_rect.top() + 5.0),
+                        4.0,
+                        Color32::from_rgb(0x28, 0xD8, 0x7A),
+                    );
+                }
+                let mut next_open = menu_open;
+                if m_resp
+                    .on_hover_text("Menu (Mở tệp, Quét lại, Cài đặt, Cập nhật)")
+                    .clicked()
+                {
+                    next_open = !menu_open;
+                }
+                if next_open {
+                    let pop_w = 216.0_f32;
+                    let screen = ui.ctx().screen_rect();
+                    let pop_x = (m_rect.right() - pop_w)
+                        .clamp(screen.left() + 8.0, (screen.right() - pop_w - 8.0).max(8.0));
+                    let pop_y = m_rect.bottom() + 6.0;
+                    let mut close_now = false;
+                    let area_resp = egui::Area::new(Id::new("fmp_header_overflow_popup"))
+                        .order(Order::Foreground)
+                        .fixed_pos(pos2(pop_x, pop_y))
+                        .show(ui.ctx(), |ui| {
+                            Frame::NONE
+                                .fill(Color32::from_rgb(0x17, 0x17, 0x1A))
+                                .stroke(Stroke::new(0.75_f32, border_strong()))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(egui::Margin::same(6))
+                                .shadow(shadow_popup())
+                                .show(ui, |ui| {
+                                    ui.set_width(pop_w - 12.0);
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    let upd_lbl = if let Some(rel) = updater.has_available_update() {
+                                        format!("Cập nhật {} (Mới)", rel.version_label)
+                                    } else {
+                                        format!("Kiểm tra cập nhật (v{CURRENT_VERSION})")
+                                    };
+                                    let items = [
+                                        (Icon::Film, "Mở tệp video lẻ (O)", LandingAction::OpenFile),
+                                        (Icon::ArrowPath, "Quét lại thư viện", LandingAction::RefreshLibrary),
+                                        (
+                                            Icon::InformationCircle,
+                                            "Cài đặt & Phím tắt (F1)",
+                                            LandingAction::OpenSettingsModal,
+                                        ),
+                                        (
+                                            if has_upd { Icon::Sparkles } else { Icon::ArrowDownTray },
+                                            upd_lbl.as_str(),
+                                            LandingAction::OpenUpdateModal,
+                                        ),
+                                    ];
+                                    for (ic, lbl, act) in items {
+                                        let (r_it, it_resp) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 30.0),
+                                            Sense::click(),
+                                        );
+                                        if it_resp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            ui.painter().rect_filled(
+                                                r_it,
+                                                CornerRadius::same(7),
+                                                Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                                            );
+                                        }
+                                        ic.paint(
+                                            ui,
+                                            pos2(r_it.left() + 14.0, r_it.center().y),
+                                            14.5,
+                                            COLOR_TEXT_PRIMARY,
+                                        );
+                                        ui.painter().text(
+                                            pos2(r_it.left() + 30.0, r_it.center().y),
+                                            Align2::LEFT_CENTER,
+                                            lbl,
+                                            FontId::proportional(12.0),
+                                            COLOR_TEXT_PRIMARY,
+                                        );
+                                        if it_resp.clicked() {
+                                            action = Some(act);
+                                            close_now = true;
+                                        }
+                                    }
+                                });
+                        });
+                    let clicked_outside = ui.input(|i| i.pointer.any_pressed())
+                        && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+                            !area_resp.response.rect.contains(p) && !m_rect.contains(p)
+                        });
+                    if close_now
+                        || clicked_outside
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        next_open = false;
+                    }
+                }
+                ui.ctx().memory_mut(|m| m.data.insert_temp(menu_id, next_open));
+            } else if let Some(rel) = updater.has_available_update() {
                 if icon_text_button(
                     ui,
                     Icon::Sparkles,
@@ -483,21 +635,6 @@ pub fn render_library_home(
                 );
                 if badge_resp {
                     action = Some(LandingAction::OpenUpdateModal);
-                }
-            }
-
-            if !show_left_rail {
-                if glass_pill_btn(
-                    ui,
-                    Some(Icon::InformationCircle),
-                    "Cài đặt",
-                    false,
-                    "Cài đặt, Bộ nhớ & Phím tắt (F1)",
-                ) {
-                    action = Some(LandingAction::OpenSettingsModal);
-                }
-                if glass_pill_btn(ui, Some(Icon::Film), "Mở tệp", false, "Mở tệp video lẻ (O)") {
-                    action = Some(LandingAction::OpenFile);
                 }
             }
 

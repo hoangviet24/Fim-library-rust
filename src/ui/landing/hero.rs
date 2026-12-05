@@ -54,9 +54,10 @@ pub(super) fn render_hero_slideshow(
 
     let banner_w = ui.available_width().max(320.0);
     let viewport_h = ui.ctx().screen_rect().height().max(480.0);
-    // Balanced 42% viewport height so the first row of library cards is always visible without scrolling
+    // Netflix desktop sweet spot (65% viewport height): cinematic billboard while keeping
+    // the Library header & top of the first movie row peeking cleanly at the bottom edge.
     let banner_h = if any_artwork {
-        ((viewport_h - 120.0) * 0.42).clamp(242.0, 356.0)
+        ((viewport_h - 116.0) * 0.65).clamp(310.0, 560.0)
     } else {
         172.0
     };
@@ -257,7 +258,7 @@ pub(super) fn render_hero_slideshow(
         .add(
             egui::Label::new(
                 RichText::new(&cur_item.display_name)
-                    .size(23.0)
+                    .size(25.0)
                     .strong()
                     .color(Color32::WHITE),
             )

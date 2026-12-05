@@ -1149,19 +1149,6 @@ impl FluentPlayerApp {
         );
     }
 
-    fn cycle_speed(&mut self) {
-        const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-        let cur = self.player.rate();
-        let next = SPEEDS
-            .iter()
-            .copied()
-            .find(|&s| s > cur + 0.05)
-            .unwrap_or(SPEEDS[0]);
-        self.player.set_rate(next);
-        self.osd_toast
-            .show(Icon::Sparkles, format!("Tốc độ: {:.2}x", next));
-    }
-
     fn cycle_subtitle(&mut self) {
         if self.cached_sub_tracks.is_empty() {
             self.osd_toast
@@ -1937,7 +1924,11 @@ impl FluentPlayerApp {
                     if muted { "Đã tắt tiếng" } else { "Đã mở tiếng" },
                 );
             }
-            OverlayAction::CycleSpeed => self.cycle_speed(),
+            OverlayAction::SpeedChanged(spd) => {
+                self.player.set_rate(spd);
+                self.osd_toast
+                    .show(Icon::Sparkles, format!("Tốc độ: {:.2}x", spd));
+            }
             OverlayAction::CycleSubtitle => self.cycle_subtitle(),
             OverlayAction::ToggleLoop => self.toggle_loop(),
             OverlayAction::TakeScreenshot => self.capture_screenshot(),
@@ -2167,6 +2158,7 @@ impl eframe::App for FluentPlayerApp {
                         );
                     }
 
+                    let speed_menu_was_open = self.main_overlay.speed_menu_open;
                     self.main_overlay.update_frame(
                         ctx,
                         window_focused && !any_modal_open,
@@ -2188,7 +2180,8 @@ impl eframe::App for FluentPlayerApp {
                         self.is_looping,
                         &chapter_pcts,
                     );
-                    let ov_clicked = ov_act.is_some();
+                    let ov_clicked =
+                        ov_act.is_some() || speed_menu_was_open || self.main_overlay.speed_menu_open;
                     if let Some(a) = ov_act {
                         self.apply_overlay_action(ctx, a);
                     }

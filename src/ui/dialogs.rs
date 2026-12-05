@@ -10,8 +10,9 @@ use egui::{
 use crate::player::{extract_video_metadata, VideoMetadataResult};
 use crate::ui::icons::{icon_text_button, paint_icon_with_text, Icon, IconButtonStyle};
 use crate::ui::theme::{
-    border_subtle, COLOR_ACCENT, COLOR_BG_APP, COLOR_BG_CARD, COLOR_BG_ELEVATED, COLOR_BG_INPUT,
-    COLOR_DANGER, COLOR_DANGER_HOVER, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
+    border_strong, border_subtle, shadow_popup, COLOR_ACCENT, COLOR_ACCENT_HOVER, COLOR_BG_APP,
+    COLOR_BG_CARD, COLOR_BG_ELEVATED, COLOR_BG_INPUT, COLOR_DANGER, COLOR_DANGER_HOVER,
+    COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone)]
@@ -168,25 +169,50 @@ impl ModalManager {
                 });
         }
 
-        // 1. Rename Dialog
+        // 1. Rename Dialog (Custom borderless Fluent header + 100% Vietnamese labels)
         if let Some(mut modal) = self.rename.take() {
             let mut keep_open = true;
-            Window::new("Rename Video")
+            Window::new("Đổi tên video")
+                .id(Id::new("fmp_rename_modal"))
                 .order(Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
+                .title_bar(false)
                 .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                .fixed_size(vec2(420.0, 155.0))
+                .fixed_size(vec2(436.0, 176.0))
                 .frame(dialog_frame())
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.horizontal(|ui| {
+                        ui.add(Icon::PencilSquare.image(18.0, COLOR_ACCENT));
+                        ui.label(
+                            RichText::new("Đổi tên video")
+                                .size(14.5)
+                                .strong()
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::image(
+                                        Icon::XMark.image(14.0, COLOR_TEXT_SECONDARY),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Đóng (Esc)")
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
                     ui.label(
                         RichText::new(format!(
-                            "Nhập tên mới cho video (định dạng {}):",
+                            "Nhập tên mới cho video (giữ định dạng {}):",
                             modal.ext
                         ))
-                        .size(13.0)
-                        .color(COLOR_TEXT_PRIMARY),
+                        .size(12.5)
+                        .color(COLOR_TEXT_SECONDARY),
                     );
 
                     let edit_id = Id::new("fmp_rename_input");
@@ -208,16 +234,20 @@ impl ModalManager {
 
                     ui.add_space(4.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let btn_ok = egui::Button::new(
-                            RichText::new("Rename")
-                                .size(13.0)
-                                .strong()
-                                .color(Color32::WHITE),
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if icon_text_button(
+                            ui,
+                            Icon::Check,
+                            "Đổi tên",
+                            vec2(98.0, 32.0),
+                            IconButtonStyle {
+                                radius: 16,
+                                ..IconButtonStyle::accent(COLOR_ACCENT, COLOR_ACCENT_HOVER)
+                            },
                         )
-                        .fill(COLOR_ACCENT)
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(vec2(92.0, 32.0));
-                        if ui.add(btn_ok).clicked() || enter_pressed {
+                        .clicked()
+                            || enter_pressed
+                        {
                             outcome = Some(DialogOutcome::ConfirmRename {
                                 old_path: modal.old_path.clone(),
                                 new_name_raw: modal.input_text.trim().to_string(),
@@ -227,9 +257,10 @@ impl ModalManager {
                         }
 
                         let btn_cancel = egui::Button::new(
-                            RichText::new("Cancel").size(13.0).color(COLOR_TEXT_PRIMARY),
+                            RichText::new("Hủy").size(12.5).color(COLOR_TEXT_PRIMARY),
                         )
-                        .min_size(vec2(82.0, 32.0));
+                        .corner_radius(CornerRadius::same(16))
+                        .min_size(vec2(78.0, 32.0));
                         if ui.add(btn_cancel).clicked() || esc_pressed {
                             keep_open = false;
                         }
@@ -245,20 +276,46 @@ impl ModalManager {
         if let Some(modal) = self.delete_confirm.take() {
             let mut keep_open = true;
             let title = if modal.permanent_fallback_reason.is_some() {
-                "Recycle Bin không khả dụng — Xác nhận xóa vĩnh viễn"
+                "Xác nhận xóa vĩnh viễn"
             } else {
-                "Xác nhận chuyển video vào Thùng rác"
+                "Chuyển video vào Thùng rác"
             };
 
             Window::new(title)
+                .id(Id::new("fmp_delete_confirm_modal"))
                 .order(Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
+                .title_bar(false)
                 .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                .fixed_size(vec2(470.0, 210.0))
+                .fixed_size(vec2(476.0, 226.0))
                 .frame(dialog_frame())
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 9.0;
+                    ui.horizontal(|ui| {
+                        ui.add(Icon::Trash.image(18.0, COLOR_DANGER));
+                        ui.label(
+                            RichText::new(title)
+                                .size(14.5)
+                                .strong()
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::image(
+                                        Icon::XMark.image(14.0, COLOR_TEXT_SECONDARY),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Đóng (Esc)")
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
+
                     if let Some(ref reason) = modal.permanent_fallback_reason {
                         let warn_col = Color32::from_rgb(0xFF, 0xB8, 0x6C);
                         ui.horizontal(|ui| {
@@ -268,7 +325,7 @@ impl ModalManager {
                                     RichText::new(format!(
                                         "Không thể đưa tệp vào Thùng rác ({reason})."
                                     ))
-                                    .size(13.0)
+                                    .size(12.5)
                                     .strong()
                                     .color(warn_col),
                                 )
@@ -284,26 +341,21 @@ impl ModalManager {
                             .color(COLOR_TEXT_PRIMARY),
                         );
                     } else {
-                        ui.label(
-                            RichText::new(
-                                "Bạn có chắc chắn muốn chuyển tệp video này vào Thùng rác (Recycle Bin)?",
-                            )
-                            .size(13.0)
-                            .strong()
-                            .color(COLOR_TEXT_PRIMARY),
-                        );
                         ui.horizontal(|ui| {
-                            ui.add(Icon::Document.image(16.0, COLOR_TEXT_PRIMARY));
-                            ui.label(
-                                RichText::new(&modal.filename)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(COLOR_TEXT_PRIMARY),
+                            ui.add(Icon::Document.image(15.5, COLOR_TEXT_PRIMARY));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&modal.filename)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(COLOR_TEXT_PRIMARY),
+                                )
+                                .truncate(),
                             );
                         });
                         ui.label(
                             RichText::new(format!(
-                                "Đường dẫn: {}\n\nLưu ý: Tệp sẽ được chuyển vào Windows Recycle Bin (có thể khôi phục lại). Nếu chỉ muốn bỏ video khỏi danh sách phát, hãy chọn 'Remove from Playlist'.",
+                                "Đường dẫn: {}\n\nLưu ý: Tệp sẽ được chuyển vào Thùng rác Windows (có thể khôi phục). Nếu chỉ muốn ẩn khỏi danh sách, hãy chọn 'Bỏ khỏi danh sách'.",
                                 modal.target_path.display()
                             ))
                             .size(12.0)
@@ -314,44 +366,38 @@ impl ModalManager {
                     let esc_pressed = ui.input(|i| i.key_pressed(Key::Escape));
                     ui.add_space(6.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let btn_cancel = egui::Button::new(
-                            RichText::new("Cancel").size(13.0).color(COLOR_TEXT_PRIMARY),
+                            RichText::new("Hủy").size(12.5).color(COLOR_TEXT_PRIMARY),
                         )
-                        .min_size(vec2(86.0, 32.0));
+                        .corner_radius(CornerRadius::same(16))
+                        .min_size(vec2(80.0, 32.0));
                         if ui.add(btn_cancel).clicked() || esc_pressed {
                             keep_open = false;
                         }
 
                         let del_label = if modal.permanent_fallback_reason.is_some() {
-                            "Delete Permanently"
+                            "Xóa vĩnh viễn"
                         } else {
-                            "Delete File"
+                            "Chuyển vào Thùng rác"
                         };
-                        let btn_del = egui::Button::new(
-                            RichText::new(del_label)
-                                .size(13.0)
-                                .strong()
-                                .color(Color32::WHITE),
+                        let del_w = if modal.permanent_fallback_reason.is_some() {
+                            126.0
+                        } else {
+                            164.0
+                        };
+                        if icon_text_button(
+                            ui,
+                            Icon::Trash,
+                            del_label,
+                            vec2(del_w, 32.0),
+                            IconButtonStyle {
+                                radius: 16,
+                                ..IconButtonStyle::accent(COLOR_DANGER, COLOR_DANGER_HOVER)
+                            },
                         )
-                        .fill(COLOR_DANGER)
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(vec2(108.0, 32.0));
-                        let r_del = ui.add(btn_del);
-                        if r_del.hovered() {
-                            ui.painter().rect_filled(
-                                r_del.rect,
-                                CornerRadius::same(7),
-                                COLOR_DANGER_HOVER,
-                            );
-                            ui.painter().text(
-                                r_del.rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                del_label,
-                                FontId::proportional(13.0),
-                                Color32::WHITE,
-                            );
-                        }
-                        if r_del.clicked() {
+                        .clicked()
+                        {
                             outcome = Some(if modal.permanent_fallback_reason.is_some() {
                                 DialogOutcome::ConfirmDeletePermanent(modal.target_path.clone())
                             } else {
@@ -371,29 +417,44 @@ impl ModalManager {
         if let Some(modal) = self.message.take() {
             let mut keep_open = true;
             Window::new(&modal.title)
+                .id(Id::new("fmp_message_modal"))
                 .order(Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
+                .title_bar(false)
                 .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                .fixed_size(vec2(420.0, 150.0))
+                .fixed_size(vec2(436.0, 168.0))
                 .frame(dialog_frame())
                 .show(ctx, |ui| {
-                    ui.spacing_mut().item_spacing.y = 12.0;
-                    ui.label(
-                        RichText::new(&modal.message)
-                            .size(13.0)
-                            .color(COLOR_TEXT_PRIMARY),
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.horizontal(|ui| {
+                        ui.add(Icon::InformationCircle.image(18.0, COLOR_ACCENT));
+                        ui.label(
+                            RichText::new(&modal.title)
+                                .size(14.5)
+                                .strong()
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&modal.message)
+                                .size(12.5)
+                                .color(COLOR_TEXT_SECONDARY),
+                        )
+                        .wrap(),
                     );
-                    let dismiss = ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter));
+                    let dismiss =
+                        ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let btn = egui::Button::new(
-                            RichText::new("OK")
-                                .size(13.0)
+                            RichText::new("Đóng")
+                                .size(12.5)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
                         .fill(COLOR_ACCENT)
-                        .corner_radius(CornerRadius::same(7))
+                        .corner_radius(CornerRadius::same(16))
                         .min_size(vec2(84.0, 32.0));
                         if ui.add(btn).clicked() || dismiss {
                             keep_open = false;
@@ -418,7 +479,7 @@ impl ModalManager {
             } else {
                 props.filename.clone()
             };
-            let win_title = format!("{short_title_name} - Properties");
+            let win_title = format!("Thuộc tính — {short_title_name}");
             let screen_rect = ctx.screen_rect();
             let (dialog_w, pane_h) = compute_properties_dialog_layout(screen_rect.size());
             let inner_content_w = (dialog_w - 30.0).max(320.0);
@@ -520,7 +581,7 @@ impl ModalManager {
                                                     false,
                                                 );
                                             } else {
-                                                render_badge(ui, None, "Loading...", true);
+                                                render_badge(ui, None, "Đang đọc...", true);
                                             }
                                         });
                                     },
@@ -528,7 +589,7 @@ impl ModalManager {
                             });
                         });
 
-                    // Tab Bar: General | Video | Audio (N) | Subtitles (N)
+                    // Tab Bar: Chung | Video | Âm thanh (N) | Phụ đề (N)
                     let audio_cnt = props
                         .metadata
                         .as_ref()
@@ -546,20 +607,20 @@ impl ModalManager {
                             ui,
                             &mut props.active_tab,
                             PropertiesTab::General,
-                            "General",
+                            "Chung",
                         );
                         tab_btn(ui, &mut props.active_tab, PropertiesTab::Video, "Video");
                         tab_btn(
                             ui,
                             &mut props.active_tab,
                             PropertiesTab::Audio,
-                            &format!("Audio ({audio_cnt})"),
+                            &format!("Âm thanh ({audio_cnt})"),
                         );
                         tab_btn(
                             ui,
                             &mut props.active_tab,
                             PropertiesTab::Subtitles,
-                            &format!("Subtitles ({sub_cnt})"),
+                            &format!("Phụ đề ({sub_cnt})"),
                         );
                     });
 
@@ -567,8 +628,8 @@ impl ModalManager {
                     let pane_inner_w = (inner_content_w - 26.0).max(280.0);
                     Frame::NONE
                         .fill(COLOR_BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, border_subtle()))
-                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(0.75_f32, border_subtle()))
+                        .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_min_size(vec2(pane_inner_w, pane_h));
@@ -584,7 +645,7 @@ impl ModalManager {
                                         ui.horizontal(|ui| {
                                             ui.add(Icon::ArrowPath.image(15.0, COLOR_TEXT_SECONDARY));
                                             ui.label(
-                                                RichText::new("Analyzing video metadata...")
+                                                RichText::new("Đang phân tích thông tin tệp video...")
                                                     .color(COLOR_TEXT_SECONDARY),
                                             );
                                         });
@@ -595,27 +656,27 @@ impl ModalManager {
                                                 .num_columns(2)
                                                 .spacing([16.0, 10.0])
                                                 .show(ui, |ui| {
-                                                    kv_row(ui, "File Name:", &md.general.file_name);
-                                                    kv_row(ui, "File Type:", &md.general.file_type);
+                                                    kv_row(ui, "Tên tệp:", &md.general.file_name);
+                                                    kv_row(ui, "Loại tệp:", &md.general.file_type);
                                                     kv_row(
                                                         ui,
-                                                        "File Location:",
+                                                        "Thư mục chứa:",
                                                         &md.general.file_location,
                                                     );
-                                                    kv_row(ui, "File Size:", &md.general.file_size);
+                                                    kv_row(ui, "Dung lượng:", &md.general.file_size);
                                                     kv_row(
                                                         ui,
-                                                        "Created Date:",
+                                                        "Ngày tạo:",
                                                         &md.general.created_date,
                                                     );
                                                     kv_row(
                                                         ui,
-                                                        "Modified Date:",
+                                                        "Ngày sửa đổi:",
                                                         &md.general.modified_date,
                                                     );
                                                     kv_row(
                                                         ui,
-                                                        "Last Accessed:",
+                                                        "Truy cập gần nhất:",
                                                         &md.general.accessed_date,
                                                     );
                                                 });
@@ -625,32 +686,32 @@ impl ModalManager {
                                                 .num_columns(2)
                                                 .spacing([16.0, 10.0])
                                                 .show(ui, |ui| {
-                                                    kv_row(ui, "Resolution:", &md.video.resolution);
+                                                    kv_row(ui, "Độ phân giải:", &md.video.resolution);
                                                     kv_row(
                                                         ui,
-                                                        "Video Quality:",
+                                                        "Chất lượng:",
                                                         &md.video.video_quality,
                                                     );
                                                     kv_row(
                                                         ui,
-                                                        "Frame Rate (FPS):",
+                                                        "Tốc độ khung hình:",
                                                         &md.video.frame_rate,
                                                     );
-                                                    kv_row(ui, "Duration:", &md.video.duration);
+                                                    kv_row(ui, "Thời lượng:", &md.video.duration);
                                                     kv_row(
                                                         ui,
-                                                        "Video Codec:",
+                                                        "Chuẩn nén Video:",
                                                         &md.video.video_codec,
                                                     );
                                                     kv_row(ui, "Bitrate:", &md.video.bitrate);
                                                     kv_row(
                                                         ui,
-                                                        "Aspect Ratio:",
+                                                        "Tỷ lệ khung hình:",
                                                         &md.video.aspect_ratio,
                                                     );
                                                     kv_row(
                                                         ui,
-                                                        "Pixel Format:",
+                                                        "Định dạng điểm ảnh:",
                                                         &md.video.pixel_format,
                                                     );
                                                 });
@@ -660,20 +721,20 @@ impl ModalManager {
                                                 empty_stream_state(
                                                     ui,
                                                     Icon::SpeakerXMark,
-                                                    "No Audio Streams Found (Unavailable)",
-                                                    "This video file does not contain any detectable audio track.",
+                                                    "Không tìm thấy kênh âm thanh",
+                                                    "Tệp video này không chứa luồng âm thanh nào.",
                                                 );
                                             } else {
                                                 for stream in &md.audio_streams {
                                                     Frame::NONE
                                                         .fill(COLOR_BG_ELEVATED)
-                                                        .stroke(Stroke::new(1.0_f32, border_subtle()))
+                                                        .stroke(Stroke::new(0.75_f32, border_subtle()))
                                                         .corner_radius(CornerRadius::same(8))
                                                         .inner_margin(egui::Margin::same(12))
                                                         .show(ui, |ui| {
                                                             ui.label(
                                                                 RichText::new(format!(
-                                                                    "Audio Stream #{} — {}",
+                                                                    "Kênh âm thanh #{} — {}",
                                                                     stream.stream_index,
                                                                     stream.title
                                                                 ))
@@ -690,27 +751,27 @@ impl ModalManager {
                                                             .show(ui, |ui| {
                                                                 kv_row(
                                                                     ui,
-                                                                    "Audio Codec:",
+                                                                    "Chuẩn nén:",
                                                                     &stream.codec,
                                                                 );
                                                                 kv_row(
                                                                     ui,
-                                                                    "Audio Bitrate:",
+                                                                    "Bitrate:",
                                                                     &stream.bitrate,
                                                                 );
                                                                 kv_row(
                                                                     ui,
-                                                                    "Sample Rate:",
+                                                                    "Tần số lấy mẫu:",
                                                                     &stream.sample_rate,
                                                                 );
                                                                 kv_row(
                                                                     ui,
-                                                                    "Channels:",
+                                                                    "Số kênh:",
                                                                     &stream.channels,
                                                                 );
                                                                 kv_row(
                                                                     ui,
-                                                                    "Language:",
+                                                                    "Ngôn ngữ:",
                                                                     &stream.language,
                                                                 );
                                                             });
@@ -724,20 +785,20 @@ impl ModalManager {
                                                 empty_stream_state(
                                                     ui,
                                                     Icon::ChatBubble,
-                                                    "No Subtitles Available",
-                                                    "No embedded subtitle streams or matching external subtitle files (.srt, .ass, .vtt) were found.",
+                                                    "Không có phụ đề",
+                                                    "Không tìm thấy phụ đề nhúng hoặc tệp phụ đề rời (.srt, .ass, .vtt) đi kèm.",
                                                 );
                                             } else {
                                                 for sub in &md.subtitle_streams {
                                                     Frame::NONE
                                                         .fill(COLOR_BG_ELEVATED)
-                                                        .stroke(Stroke::new(1.0_f32, border_subtle()))
+                                                        .stroke(Stroke::new(0.75_f32, border_subtle()))
                                                         .corner_radius(CornerRadius::same(8))
                                                         .inner_margin(egui::Margin::same(12))
                                                         .show(ui, |ui| {
                                                             ui.label(
                                                                 RichText::new(format!(
-                                                                    "Subtitle Track #{} — {}",
+                                                                    "Kênh phụ đề #{} — {}",
                                                                     sub.stream_index, sub.title
                                                                 ))
                                                                 .strong()
@@ -753,17 +814,17 @@ impl ModalManager {
                                                             .show(ui, |ui| {
                                                                 kv_row(
                                                                     ui,
-                                                                    "Subtitle Codec:",
+                                                                    "Định dạng:",
                                                                     &sub.codec,
                                                                 );
                                                                 kv_row(
                                                                     ui,
-                                                                    "Language:",
+                                                                    "Ngôn ngữ:",
                                                                     &sub.language,
                                                                 );
                                                                 kv_row(
                                                                     ui,
-                                                                    "Source Type:",
+                                                                    "Nguồn:",
                                                                     &sub.source,
                                                                 );
                                                             });
@@ -784,26 +845,26 @@ impl ModalManager {
                         let subtle_btn = IconButtonStyle {
                             font_px: 12.0,
                             icon_px: 14.0,
-                            radius: 7,
+                            radius: 15,
                             ..IconButtonStyle::subtle(COLOR_TEXT_PRIMARY, border_subtle())
                         };
                         let (copy_icon, copy_lbl) = if props.copied_feedback {
-                            (Icon::Check, "Copied!")
+                            (Icon::Check, "Đã sao chép!")
                         } else {
-                            (Icon::ClipboardDocument, "Copy Path")
+                            (Icon::ClipboardDocument, "Sao chép đường dẫn")
                         };
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let ok_btn = egui::Button::new(
-                                RichText::new("OK")
+                                RichText::new("Đóng")
                                     .size(12.5)
                                     .strong()
                                     .color(Color32::WHITE),
                             )
                             .fill(COLOR_ACCENT)
-                            .corner_radius(CornerRadius::same(7))
-                            .min_size(vec2(68.0, 30.0));
+                            .corner_radius(CornerRadius::same(15))
+                            .min_size(vec2(72.0, 30.0));
                             if ui.add(ok_btn).clicked() || esc_pressed {
                                 keep_open = false;
                             }
@@ -812,7 +873,7 @@ impl ModalManager {
                                 ui,
                                 copy_icon,
                                 copy_lbl,
-                                vec2(96.0, 30.0),
+                                vec2(142.0, 30.0),
                                 subtle_btn,
                             )
                             .clicked()
@@ -831,8 +892,8 @@ impl ModalManager {
                                     icon_text_button(
                                         ui,
                                         Icon::FolderOpen,
-                                        "Open File Location",
-                                        vec2(138.0, 30.0),
+                                        "Mở vị trí tệp",
+                                        vec2(114.0, 30.0),
                                         subtle_btn,
                                     )
                                 })
@@ -851,7 +912,7 @@ impl ModalManager {
                                         ui.add(Icon::ArrowPath.image(13.0, COLOR_TEXT_MUTED));
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new("Analyzing metadata...")
+                                                RichText::new("Đang đọc...")
                                                     .size(11.5)
                                                     .color(COLOR_TEXT_MUTED),
                                             )
@@ -862,7 +923,7 @@ impl ModalManager {
                                         ui.add(Icon::CheckCircle.image(13.0, COLOR_TEXT_MUTED));
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!("Extracted via {}", md.engine))
+                                                RichText::new(format!("Giải mã bởi {}", md.engine))
                                                     .size(11.5)
                                                     .color(COLOR_TEXT_MUTED),
                                             )
@@ -878,7 +939,7 @@ impl ModalManager {
                                                 RichText::new(
                                                     md.error
                                                         .as_deref()
-                                                        .unwrap_or("File unavailable"),
+                                                        .unwrap_or("Không thể đọc tệp"),
                                                 )
                                                 .size(11.5)
                                                 .color(COLOR_DANGER),
@@ -904,22 +965,19 @@ impl ModalManager {
 fn dialog_frame() -> Frame {
     Frame::NONE
         .fill(COLOR_BG_APP)
-        .stroke(Stroke::new(1.0_f32,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-        ))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(16))
+        .stroke(Stroke::new(0.75_f32, border_strong()))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(18))
+        .shadow(shadow_popup())
 }
 
 fn properties_dialog_frame() -> Frame {
     Frame::NONE
         .fill(COLOR_BG_APP)
-        .stroke(Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-        ))
-        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(0.75_f32, border_strong()))
+        .corner_radius(CornerRadius::same(14))
         .inner_margin(egui::Margin::symmetric(14, 10))
+        .shadow(shadow_popup())
 }
 
 /// Computes `(dialog_width, scroll_pane_inner_height)` strictly from the viewport size so the

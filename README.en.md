@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.5.1`
+# Fluent Media Player `v3.5.2`
 
 **A fast, local-first, minimalist Windows x64 media library & video player — built 100% in Rust.**
 
 🇻🇳 [Tiếng Việt](README.md) | 🇬🇧 **English**
 
-[![Version](https://img.shields.io/badge/Version-3.5.1-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Version-3.5.2-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/License-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@
 
 ---
 
-## Key Features (`v3.5.1`)
+## Key Features (`v3.5.2`)
 
 ### 1. Local-First Smart Film Library (100% Offline)
 - **Offline Series & Season Grouping:** Automatically parses folder hierarchies (`Show\SS1`, `Season 2`, `OVA`) and episodic filenames (`S01E05`, `EP12`, `Tập 24`, `Phần 2`) into clean **Series Cards** with an inline **Series Detail View** (season tabs + one-click Resume). Standalone movies remain individual cards, and grouping can be toggled anytime.
@@ -52,7 +52,7 @@
   - **Video Fullscreen (`F` / Double-click):** Pixel-exact Windows 11 borderless cinema (`DWMWCP_DONOTROUND`) with full-parity auto-hiding HUD (Speed, Subtitle, Loop, Screenshot, Chapter ticks).
   - **Player Fullscreen (`Shift + F`):** Borderless full-screen window while keeping the **Episode Playlist** and full controls accessible.
 - **Adaptive Playlist Sidebar:**
-  - Resizable (`248px – 420px`) with **Comfortable** and **Compact** display modes, automatic header overflow dropdown when narrow, and **smooth 10-second idle auto-compact** during playback (re-expands immediately on hover).
+  - Resizable (`248px – 420px`) with stable playback geometry (never shifts the video mid-scene), **Comfortable** and **Compact** display modes, and automatic header overflow dropdown when narrow.
 - **Floating Mini Player (PiP) & Hardware Media Keys:** Always-on-top resizable Mini Player viewport plus native support for keyboard & Bluetooth headphone media keys (`Play/Pause`, `Next`, `Prev`, `Stop`).
 
 ### 3. Settings Center, Automatic Cleanup & Built-In Updater

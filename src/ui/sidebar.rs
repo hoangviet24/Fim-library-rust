@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use egui::{
-    pos2, vec2, Align, Color32, ComboBox, CornerRadius, CursorIcon, FontId, Frame, Layout,
+    pos2, vec2, Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout,
     RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextureHandle, Ui,
 };
 
@@ -10,7 +10,7 @@ use crate::history::HistoryService;
 use crate::playlist::PlaylistManager;
 use crate::ui::icons::{icon_square_button, paint_icon_text_left, paint_icon_with_text, Icon};
 use crate::ui::theme::{
-    border_subtle, COLOR_ACCENT, COLOR_BG_HOVER, COLOR_BG_INPUT,
+    border_subtle, fluent_pill_dropdown, COLOR_ACCENT, COLOR_BG_HOVER, COLOR_BG_INPUT,
     COLOR_BG_SELECTED_EPISODE, COLOR_SUCCESS, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
     COLOR_TEXT_SECONDARY,
 };
@@ -251,29 +251,35 @@ pub fn render_playlist_sidebar(
                     });
                 });
 
-            // Subfolder / Movie Group Selector (visible when > 1 group)
+            // Subfolder / Movie Group Pill Selector (visible when > 1 group)
             if playlist.group_count() > 1 {
                 let groups = playlist.group_names_with_counts();
                 let current_grp = playlist.current_group().to_string();
-                let current_count = groups
+                let cur_idx = groups.iter().position(|(g, _)| g == &current_grp).unwrap_or(0);
+                let group_opts: Vec<String> = groups
                     .iter()
-                    .find(|(g, _)| g == &current_grp)
-                    .map(|(_, c)| *c)
-                    .unwrap_or(0);
-                let mut selected_grp = current_grp.clone();
+                    .map(|(g, c)| format!("{g} ({c})"))
+                    .collect();
+                let cur_lbl = group_opts
+                    .get(cur_idx)
+                    .map(String::as_str)
+                    .unwrap_or(current_grp.as_str());
 
-                ComboBox::from_id_salt("fmp_playlist_group_combo")
-                    .width(ui.available_width())
-                    .selected_text(format!("{current_grp} ({current_count})"))
-                    .show_ui(ui, |ui| {
-                        for (grp_name, cnt) in &groups {
-                            let label = format!("{grp_name} ({cnt})");
-                            ui.selectable_value(&mut selected_grp, grp_name.clone(), label);
+                if let Some(chosen) = fluent_pill_dropdown(
+                    ui,
+                    "fmp_playlist_group_dd",
+                    Some(Icon::Folder),
+                    cur_lbl,
+                    ui.available_width(),
+                    30.0,
+                    &group_opts,
+                    Some(cur_idx),
+                ) {
+                    if let Some((grp_name, _)) = groups.get(chosen) {
+                        if grp_name != &current_grp {
+                            playlist.select_group(grp_name);
                         }
-                    });
-
-                if selected_grp != current_grp {
-                    playlist.select_group(&selected_grp);
+                    }
                 }
             }
 
@@ -371,14 +377,16 @@ pub fn render_playlist_sidebar(
                             } else {
                                 (110.0, 62.0)
                             };
+                            let thumb_inset = if is_compact { 5.0 } else { 6.0 };
+                            let thumb_rad = if is_compact { 4 } else { 5 };
                             let thumb_rect = egui::Rect::from_min_size(
-                                pos2(rect.left() + 8.0, rect.center().y - th * 0.5),
+                                pos2(rect.left() + thumb_inset + 2.0, rect.center().y - th * 0.5),
                                 vec2(tw, th),
                             );
                             painter.rect_filled(
                                 thumb_rect,
-                                CornerRadius::same(6),
-                                Color32::from_rgb(0x1E, 0x1E, 0x22),
+                                CornerRadius::same(thumb_rad),
+                                Color32::from_rgb(0x18, 0x18, 0x1B),
                             );
                             if let Some(tex) = thumb_tex {
                                 painter.image(
@@ -520,38 +528,38 @@ pub fn render_playlist_sidebar(
                             resp
                         };
 
-                        // Right-Click Fluent Context Menu
+                        // Right-Click Fluent Context Menu (100% localized Vietnamese)
                         let file_exists = ep_path.is_file();
                         resp.context_menu(|ui| {
-                            ui.set_min_width(195.0);
+                            ui.set_min_width(196.0);
                             if ui
-                                .add_enabled(file_exists, menu_item(Icon::Play, "Open / Play"))
+                                .add_enabled(file_exists, menu_item(Icon::Play, "Phát tập này"))
                                 .clicked()
                             {
                                 action = Some(SidebarAction::SelectEpisode(ep_path.clone()));
                                 ui.close_menu();
                             }
-                            if ui.add(menu_item(Icon::Plus, "Add Video...")).clicked() {
+                            if ui.add(menu_item(Icon::Plus, "Thêm video...")).clicked() {
                                 action = Some(SidebarAction::AddVideo);
                                 ui.close_menu();
                             }
                             ui.separator();
                             if ui
-                                .add_enabled(file_exists, menu_item(Icon::PencilSquare, "Rename..."))
+                                .add_enabled(file_exists, menu_item(Icon::PencilSquare, "Đổi tên..."))
                                 .clicked()
                             {
                                 action = Some(SidebarAction::RenameVideo(ep_path.clone()));
                                 ui.close_menu();
                             }
                             if ui
-                                .add(menu_item(Icon::MinusCircle, "Remove from Playlist"))
+                                .add(menu_item(Icon::MinusCircle, "Bỏ khỏi danh sách"))
                                 .clicked()
                             {
                                 action = Some(SidebarAction::RemoveFromPlaylist(ep_path.clone()));
                                 ui.close_menu();
                             }
                             if ui
-                                .add_enabled(file_exists, menu_item(Icon::Trash, "Delete..."))
+                                .add_enabled(file_exists, menu_item(Icon::Trash, "Xóa vào Thùng rác..."))
                                 .clicked()
                             {
                                 action = Some(SidebarAction::DeleteVideo(ep_path.clone()));
@@ -561,16 +569,15 @@ pub fn render_playlist_sidebar(
                             if ui
                                 .add_enabled(
                                     file_exists,
-                                    menu_item(Icon::FolderOpen, "Open File Location"),
+                                    menu_item(Icon::FolderOpen, "Mở thư mục chứa tệp"),
                                 )
                                 .clicked()
                             {
                                 action = Some(SidebarAction::OpenFileLocation(ep_path.clone()));
                                 ui.close_menu();
                             }
-                            ui.separator();
                             if ui
-                                .add(menu_item(Icon::InformationCircle, "Properties"))
+                                .add(menu_item(Icon::InformationCircle, "Thuộc tính video"))
                                 .clicked()
                             {
                                 action = Some(SidebarAction::ShowProperties(ep_path.clone()));
@@ -579,7 +586,7 @@ pub fn render_playlist_sidebar(
                         });
                     }
 
-                    // Fill remaining space so right-clicking empty sidebar area also opens `Add Video...`
+                    // Fill remaining space so right-clicking empty sidebar area also opens `Thêm video...`
                     let rem_h = ui.available_height();
                     if rem_h > 20.0 {
                         let (_, empty_resp) = ui.allocate_exact_size(
@@ -587,8 +594,8 @@ pub fn render_playlist_sidebar(
                             Sense::click(),
                         );
                         empty_resp.context_menu(|ui| {
-                            ui.set_min_width(170.0);
-                            if ui.add(menu_item(Icon::Plus, "Add Video...")).clicked() {
+                            ui.set_min_width(176.0);
+                            if ui.add(menu_item(Icon::Plus, "Thêm video...")).clicked() {
                                 action = Some(SidebarAction::AddVideo);
                                 ui.close_menu();
                             }

@@ -25,12 +25,12 @@ pub(super) fn render_left_spotlight_card(
     if ui.is_rect_visible(base_rect.expand(4.0)) {
         let painter = ui.painter();
         let clip = painter.with_clip_rect(rect);
-        let rad = CornerRadius::same(14);
+        let rad = CornerRadius::same(12);
         clip.rect_filled(rect, rad, Color32::from_rgb(0x16, 0x16, 0x18));
         if let Some(tex) = thumb {
             paint_cover_image(&clip, rect, tex, 1.0 + 0.04 * hover_t, Color32::WHITE);
         } else {
-            Icon::Film.paint(ui, rect.center(), 24.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110));
+            Icon::Film.paint(ui, rect.center(), 24.0, COLOR_TEXT_MUTED);
         }
 
         // Smooth GPU bottom gradient scrim + circular play button (no hard strip edge)
@@ -45,12 +45,17 @@ pub(super) fn render_left_spotlight_card(
 
         let play_c = pos2(strip_r.right() - 18.0, strip_r.center().y);
         let play_bg = lerp_color(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 215),
-            WHITE_CTA_BG,
+            Color32::from_rgba_unmultiplied(24, 24, 28, 215),
+            COLOR_ACCENT,
             hover_t,
         );
         clip.circle_filled(play_c, 11.0 + 1.0 * hover_t, play_bg);
-        Icon::Play.paint(ui, play_c, 11.0, WHITE_CTA_FG);
+        clip.circle_stroke(
+            play_c,
+            11.0 + 1.0 * hover_t,
+            Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+        );
+        Icon::Play.paint(ui, play_c, 10.5, Color32::WHITE);
 
         let title_clip = Rect::from_min_max(
             pos2(strip_r.left() + 10.0, strip_r.top() + 4.0),
@@ -109,28 +114,29 @@ pub(super) fn render_left_continue_row(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let bg = lerp_color(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
             hover_t,
         );
-        p.rect_filled(rect, CornerRadius::same(11), bg);
+        // Concentric geometry: outer radius 12px, padding 5px -> inner thumbnail radius 7px
+        p.rect_filled(rect, CornerRadius::same(12), bg);
 
         let t_rect = Rect::from_min_size(pos2(rect.left() + 5.0, rect.top() + 5.0), vec2(54.0, 38.0));
         let tc = p.with_clip_rect(t_rect);
-        tc.rect_filled(t_rect, CornerRadius::same(8), Color32::from_rgb(0x14, 0x14, 0x16));
+        tc.rect_filled(t_rect, CornerRadius::same(7), Color32::from_rgb(0x14, 0x14, 0x16));
         if let Some(tex) = thumb {
             paint_cover_image(&tc, t_rect, tex, 1.0 + 0.03 * hover_t, Color32::WHITE);
         } else {
-            Icon::Film.paint(ui, t_rect.center(), 15.0, Color32::from_rgba_unmultiplied(255, 255, 255, 130));
+            Icon::Film.paint(ui, t_rect.center(), 15.0, COLOR_TEXT_MUTED);
         }
 
         let play_c = pos2(rect.right() - 16.0, rect.center().y);
         p.circle_filled(
             play_c,
             10.5,
-            lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 210), WHITE_CTA_BG, hover_t),
+            lerp_color(Color32::from_rgba_unmultiplied(28, 28, 32, 220), COLOR_ACCENT, hover_t),
         );
-        Icon::Play.paint(ui, play_c, 10.0, WHITE_CTA_FG);
+        Icon::Play.paint(ui, play_c, 9.5, Color32::WHITE);
 
         let tx_l = t_rect.right() + 8.0;
         let tx_r = (rect.right() - 32.0).max(tx_l + 30.0);
@@ -235,7 +241,7 @@ pub(super) fn render_series_card(
 
     if ui.is_rect_visible(base_rect.expand(6.0)) {
         let painter = ui.painter();
-        let rad = CornerRadius::same(16);
+        let rad = CornerRadius::same(14);
         let clip = painter.with_clip_rect(rect);
 
         clip.rect_filled(rect, rad, Color32::from_rgb(0x16, 0x16, 0x18));
@@ -246,7 +252,7 @@ pub(super) fn render_series_card(
                 ui,
                 pos2(rect.center().x, rect.center().y - 12.0),
                 24.0,
-                Color32::from_rgba_unmultiplied(220, 234, 255, 165),
+                COLOR_TEXT_SECONDARY,
             );
         }
 
@@ -299,14 +305,19 @@ pub(super) fn render_series_card(
             Color32::WHITE,
         );
 
-        // Bottom-right circular Play button
+        // Bottom-right circular Play button (dark frosted resting -> Fluent Blue on hover, zero glare)
         let play_bg = lerp_color(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 220),
-            WHITE_CTA_BG,
+            Color32::from_rgba_unmultiplied(24, 24, 28, 220),
+            COLOR_ACCENT,
             hover_t,
         );
         clip.circle_filled(play_c, play_r, play_bg);
-        Icon::Play.paint(ui, play_c, 13.0, WHITE_CTA_FG);
+        clip.circle_stroke(
+            play_c,
+            play_r,
+            Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 44)),
+        );
+        Icon::Play.paint(ui, play_c, 12.5, Color32::WHITE);
 
         // Subtitle pill ("Đã xem 5/38 tập" or "Bộ phim")
         let sub_txt = if watched_cnt > 0 {
@@ -446,13 +457,14 @@ pub(super) fn render_series_list_row(
             ),
             StrokeKind::Inside,
         );
-        let thumb_rect = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 25.0), vec2(88.0, 50.0));
+        // Concentric geometry: outer 12px, padding 7px -> inner thumbnail 5px
+        let thumb_rect = Rect::from_min_size(pos2(rect.left() + 7.0, rect.center().y - 25.0), vec2(88.0, 50.0));
         let t_clip = painter.with_clip_rect(thumb_rect);
-        t_clip.rect_filled(thumb_rect, CornerRadius::same(RADIUS_MD), Color32::from_rgb(0x14, 0x14, 0x16));
+        t_clip.rect_filled(thumb_rect, CornerRadius::same(5), Color32::from_rgb(0x14, 0x14, 0x16));
         if let Some(tex) = thumb {
             paint_cover_image(&t_clip, thumb_rect, tex, 1.0 + 0.03 * hover_t, Color32::WHITE);
         } else {
-            Icon::QueueList.paint(ui, thumb_rect.center(), 18.0, Color32::from_rgba_unmultiplied(255, 255, 255, 130));
+            Icon::QueueList.paint(ui, thumb_rect.center(), 18.0, COLOR_TEXT_MUTED);
         }
         let tx = thumb_rect.right() + 12.0;
         painter.text(
@@ -507,7 +519,7 @@ pub(super) fn render_frosted_media_card(
     let mut title_truncated = false;
     if ui.is_rect_visible(base_rect.expand(6.0)) {
         let painter = ui.painter();
-        let rad = CornerRadius::same(16);
+        let rad = CornerRadius::same(14);
         let clip = painter.with_clip_rect(rect);
 
         clip.rect_filled(rect, rad, Color32::from_rgb(0x16, 0x16, 0x18));
@@ -517,13 +529,13 @@ pub(super) fn render_frosted_media_card(
             clip.circle_filled(
                 pos2(rect.center().x, rect.center().y - 12.0),
                 22.0,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 12),
             );
             Icon::Film.paint(
                 ui,
                 pos2(rect.center().x, rect.center().y - 12.0),
                 22.0,
-                Color32::from_rgba_unmultiplied(220, 234, 255, 165),
+                COLOR_TEXT_SECONDARY,
             );
         }
 
@@ -584,7 +596,7 @@ pub(super) fn render_frosted_media_card(
             clip.rect_filled(
                 b_rect,
                 CornerRadius::same(10),
-                Color32::from_rgba_unmultiplied(14, 22, 36, 200),
+                Color32::from_rgba_unmultiplied(18, 18, 22, 210),
             );
             clip.text(
                 b_rect.center(),
@@ -595,16 +607,21 @@ pub(super) fn render_frosted_media_card(
             );
         }
 
-        // Bottom-right circular white Play button (signature from reference image)
+        // Bottom-right circular Play button (dark frosted resting -> Fluent Blue on hover, zero glare)
         let play_r = 14.0 + 1.5 * hover_t;
         let play_c = pos2(rect.right() - 22.0, rect.bottom() - 24.0);
         let play_bg = lerp_color(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 220),
-            WHITE_CTA_BG,
+            Color32::from_rgba_unmultiplied(24, 24, 28, 220),
+            COLOR_ACCENT,
             hover_t,
         );
         clip.circle_filled(play_c, play_r, play_bg);
-        Icon::Play.paint(ui, play_c, 13.0, WHITE_CTA_FG);
+        clip.circle_stroke(
+            play_c,
+            play_r,
+            Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 44)),
+        );
+        Icon::Play.paint(ui, play_c, 12.5, Color32::WHITE);
 
         // Frosted metadata pill above title (e.g., "MP4 • 398 MB")
         let mut pill_txt = item.format_label.clone();
@@ -673,7 +690,7 @@ pub(super) fn render_frosted_media_card(
             let bar_col = if pct >= 90.0 {
                 COLOR_SUCCESS
             } else {
-                Color32::from_rgb(0x4C, 0xB8, 0xFF)
+                COLOR_ACCENT
             };
             clip.rect_filled(
                 Rect::from_min_max(track.min, pos2(track.left() + fill_w, track.bottom())),
@@ -749,29 +766,30 @@ pub(super) fn render_media_list_row(
             StrokeKind::Inside,
         );
 
+        // Concentric geometry: outer 12px, padding 7px -> inner thumbnail 5px
         let thumb_rect = Rect::from_min_size(
-            pos2(rect.left() + 8.0, rect.center().y - 25.0),
+            pos2(rect.left() + 7.0, rect.center().y - 25.0),
             vec2(88.0, 50.0),
         );
         let t_clip = painter.with_clip_rect(thumb_rect);
         t_clip.rect_filled(
             thumb_rect,
-            CornerRadius::same(RADIUS_MD),
-            Color32::from_rgb(0x12, 0x1B, 0x2B),
+            CornerRadius::same(5),
+            Color32::from_rgb(0x14, 0x14, 0x16),
         );
         if let Some(tex) = thumb {
             paint_cover_image(&t_clip, thumb_rect, tex, 1.0 + 0.03 * hover_t, Color32::WHITE);
         } else {
-            Icon::Film.paint(ui, thumb_rect.center(), 18.0, Color32::from_rgba_unmultiplied(255, 255, 255, 130));
+            Icon::Film.paint(ui, thumb_rect.center(), 18.0, COLOR_TEXT_MUTED);
         }
         if hover_t > 0.05 {
-            let a = (hover_t * 240.0) as u8;
+            let a = (hover_t * 235.0) as u8;
             t_clip.circle_filled(
                 thumb_rect.center(),
                 13.0,
-                Color32::from_rgba_unmultiplied(255, 255, 255, a),
+                Color32::from_rgba_unmultiplied(0, 120, 212, a),
             );
-            Icon::Play.paint(ui, thumb_rect.center(), 12.0, WHITE_CTA_FG);
+            Icon::Play.paint(ui, thumb_rect.center(), 12.0, Color32::WHITE);
         }
         if is_favorite {
             let fav_r = Rect::from_min_size(
@@ -812,7 +830,7 @@ pub(super) fn render_media_list_row(
             Align2::LEFT_CENTER,
             meta_txt,
             FontId::proportional(FONT_META),
-            Color32::from_rgba_unmultiplied(212, 226, 248, 200),
+            COLOR_TEXT_SECONDARY,
         );
 
         let status_left = rect.right() - right_block_w;
@@ -821,12 +839,12 @@ pub(super) fn render_media_list_row(
         } else if pct > 1.0 {
             (
                 format!("Đang xem {}%", pct.round() as i32),
-                Color32::from_rgb(0x88, 0xD2, 0xFF),
+                COLOR_ACCENT_HOVER,
             )
         } else {
             (
                 "Chưa xem".to_string(),
-                Color32::from_rgba_unmultiplied(200, 215, 240, 170),
+                COLOR_TEXT_MUTED,
             )
         };
         painter.text(

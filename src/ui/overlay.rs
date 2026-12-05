@@ -11,8 +11,7 @@ use crate::ui::icons::{paint_icon_with_text, Icon};
 use crate::ui::marquee::MarqueeState;
 use crate::ui::theme::{
     circle_accent_button, clickable_seek_slider, clickable_seek_slider_with_chapters,
-    clickable_volume_slider, paint_vertical_gradient, COLOR_ACCENT, WHITE_CTA_BG, WHITE_CTA_FG,
-    WHITE_CTA_HOVER,
+    clickable_volume_slider, paint_vertical_gradient, COLOR_ACCENT, COLOR_ACCENT_HOVER,
 };
 use crate::utils::format_time_ms;
 
@@ -890,9 +889,9 @@ pub fn render_segment_prompt(
                 skip_rect,
                 CornerRadius::same(19),
                 if s_resp.hovered() {
-                    WHITE_CTA_HOVER
+                    COLOR_ACCENT_HOVER
                 } else {
-                    WHITE_CTA_BG
+                    COLOR_ACCENT
                 },
             );
             paint_icon_with_text(
@@ -902,7 +901,7 @@ pub fn render_segment_prompt(
                 14.5,
                 "Bỏ qua Kết thúc",
                 FontId::proportional(12.5),
-                WHITE_CTA_FG,
+                Color32::WHITE,
             );
             if s_resp
                 .on_hover_text("Nhảy qua Ending để xem cảnh hậu truyện (Post-Credits)")
@@ -1028,7 +1027,7 @@ pub fn render_segment_prompt(
                 Color32::WHITE,
             );
 
-            // White Play Next Pill CTA
+            // Fluent Accent Play Next Pill CTA (unified primary accent, zero night-glare)
             let play_r = Rect::from_min_size(
                 pos2(info_l, card_rect.bottom() - 32.0),
                 vec2(106.0, 24.0),
@@ -1042,9 +1041,9 @@ pub fn render_segment_prompt(
                 play_r,
                 CornerRadius::same(12),
                 if play_resp.hovered() {
-                    WHITE_CTA_HOVER
+                    COLOR_ACCENT_HOVER
                 } else {
-                    WHITE_CTA_BG
+                    COLOR_ACCENT
                 },
             );
             paint_icon_with_text(
@@ -1054,7 +1053,7 @@ pub fn render_segment_prompt(
                 11.5,
                 "Phát ngay",
                 FontId::proportional(11.5),
-                WHITE_CTA_FG,
+                Color32::WHITE,
             );
             if play_resp.clicked() {
                 result = Some(SegmentPromptAction::PlayNextEpisode);

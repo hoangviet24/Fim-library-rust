@@ -1,12 +1,12 @@
 <div align="center">
 
-# Fluent Media Player `v3.5.1`
+# Fluent Media Player `v3.5.2`
 
 **Thư viện phim cục bộ & Trình phát video chuẩn Windows x64 — Viết hoàn toàn bằng Rust.**
 
 🇻🇳 **Tiếng Việt** | 🇬🇧 [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/Phiên%20bản-3.5.1-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
+[![Version](https://img.shields.io/badge/Phiên%20bản-3.5.2-0078D4?style=flat-square)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Nền%20tảng-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/hoangviet24/Fim-library-rust/releases)
 [![License](https://img.shields.io/badge/Giấy%20phép-MIT-107C41?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@
 
 ---
 
-## Tính năng nổi bật (`v3.5.1`)
+## Tính năng nổi bật (`v3.5.2`)
 
 ### 1. Thư viện phim thông minh (100% Offline)
 - **Tự động gom Bộ phim (Series / Season Grouping):** Tự nhận diện cấu trúc thư mục mùa (`Frieren\SS1`, `Season 2`, `OVA`…) và tên tập (`Tập 24`, `Phần 2 - Tập 38`, `S01E05`, `EP12`…) để gom gọn thành **Thẻ Bộ phim** kèm trang **Chi tiết bộ phim** có lọc theo mùa và nút `Tiếp tục xem`. Phim lẻ vẫn hiển thị độc lập; có thể bật/tắt nhanh chế độ `Gom theo bộ`.
@@ -52,8 +52,7 @@
   - **Video Fullscreen (`F` / Đúp chuột):** Tràn viền chuẩn Windows 11 (`DWMWCP_DONOTROUND`) với HUD mờ mượt đầy đủ nút Tốc độ, Phụ đề, Lặp tập, Chụp ảnh và vạch Chapter, tự ẩn sau 2.5s.
   - **Player Fullscreen (`Shift + F`):** Toàn màn hình không viền nhưng vẫn giữ nguyên **Danh sách tập** và đầy đủ thanh điều khiển.
 - **Danh sách tập (Sidebar) thông minh:**
-  - Kéo giãn độ rộng linh hoạt (`248px – 420px`), hỗ trợ **2 chế độ hiển thị** (`Đầy đủ` / `Gọn`), tự động gom nút vào Dropdown khi hẹp.
-  - **Tự thu gọn mượt sau 10 giây không tương tác** để nhường tối đa không gian cho khung phim; rê chuột lại là tự bung về kích thước ban đầu.
+  - Kéo giãn độ rộng ổn định (`248px – 420px`, không tự co giãn làm lệch khung phim khi đang xem), hỗ trợ **2 chế độ hiển thị** (`Đầy đủ` / `Gọn`) và tự động gom nút vào Dropdown khi hẹp.
 - **Floating Mini Player (Picture-in-Picture):** Cửa sổ video thu nhỏ luôn nổi trên cùng, hỗ trợ chỉnh âm lượng bằng con lăn chuột.
 - **Phím Media phần cứng:** Hỗ trợ nút `Play/Pause`, `Next`, `Previous`, `Stop` từ bàn phím và tai nghe Bluetooth.
 

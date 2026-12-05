@@ -28,13 +28,14 @@ use crate::ui::icons::{
 };
 #[allow(unused_imports)]
 use crate::ui::theme::{
-    border_focus, border_strong, border_subtle, paint_horizontal_gradient, paint_vertical_gradient,
-    paint_vertical_gradient_3, shadow_popup, ANIM_FAST, ANIM_NORMAL, ANIM_SLIDE_FADE, COLOR_ACCENT,
-    COLOR_ACCENT_HOVER, COLOR_BG_APP, COLOR_BG_ELEVATED, COLOR_DANGER, COLOR_SUCCESS,
-    COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, FONT_BADGE, FONT_BODY,
-    FONT_CARD_TITLE, FONT_META, FONT_SECTION, GLASS_BORDER, GLASS_BORDER_BRIGHT, GLASS_PANEL_FILL,
-    GLASS_PILL_ACTIVE, GLASS_PILL_FILL, GLASS_SHELL_FILL, RADIUS_MD, RADIUS_XL, SKY_AMBIENT_BOT,
-    SKY_AMBIENT_MID, SKY_AMBIENT_TOP, SPACE_SM, WHITE_CTA_BG, WHITE_CTA_FG, WHITE_CTA_HOVER,
+    border_focus, border_strong, border_subtle, fluent_pill_dropdown, paint_horizontal_gradient,
+    paint_vertical_gradient, paint_vertical_gradient_3, shadow_popup, ANIM_FAST, ANIM_NORMAL,
+    ANIM_SLIDE_FADE, COLOR_ACCENT, COLOR_ACCENT_HOVER, COLOR_BG_APP, COLOR_BG_ELEVATED,
+    COLOR_DANGER, COLOR_SUCCESS, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
+    FONT_BADGE, FONT_BODY, FONT_CARD_TITLE, FONT_META, FONT_SECTION, GLASS_BORDER,
+    GLASS_BORDER_BRIGHT, GLASS_PANEL_FILL, GLASS_PILL_ACTIVE, GLASS_PILL_FILL, GLASS_SHELL_FILL,
+    RADIUS_MD, RADIUS_XL, SKY_AMBIENT_BOT, SKY_AMBIENT_MID, SKY_AMBIENT_TOP, SPACE_SM,
+    WHITE_CTA_BG, WHITE_CTA_FG, WHITE_CTA_HOVER,
 };
 use crate::updater::{ReleaseInfo, UpdateManager, UpdateState, CURRENT_VERSION, RELEASES_PAGE_URL};
 #[allow(unused_imports)]
@@ -405,7 +406,7 @@ pub fn render_library_home(
                         if search_focused {
                             Color32::WHITE
                         } else {
-                            Color32::from_rgba_unmultiplied(230, 240, 255, 200)
+                            COLOR_TEXT_SECONDARY
                         },
                     ));
                     let has_q = !state.search_query.is_empty();
@@ -659,6 +660,7 @@ pub fn render_library_home(
 
         ScrollArea::vertical()
             .id_salt("fmp_left_col_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
             .show(&mut left_ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
@@ -784,10 +786,10 @@ pub fn render_library_home(
                 ui.label(
                     RichText::new(count_txt)
                         .size(12.0)
-                        .color(Color32::from_rgba_unmultiplied(215, 228, 248, 200)),
+                        .color(COLOR_TEXT_MUTED),
                 );
 
-                // Folder group dropdown when > 1 group
+                // Folder group pill dropdown when > 1 group
                 let mut groups: Vec<String> = Vec::new();
                 for it in library_items {
                     if !groups.contains(&it.group_name) {
@@ -795,69 +797,68 @@ pub fn render_library_home(
                     }
                 }
                 if groups.len() > 1 {
+                    let mut group_opts = Vec::with_capacity(groups.len() + 1);
+                    group_opts.push("Tất cả thư mục".to_string());
+                    group_opts.extend(groups.iter().cloned());
+                    let cur_grp_idx = state
+                        .selected_group
+                        .as_deref()
+                        .and_then(|sel| groups.iter().position(|g| g == sel).map(|i| i + 1))
+                        .unwrap_or(0);
                     let cur_grp_lbl = state
                         .selected_group
                         .as_deref()
                         .unwrap_or("Tất cả thư mục");
-                    egui::ComboBox::from_id_salt("fmp_lib_group_filter")
-                        .selected_text(cur_grp_lbl)
-                        .width(146.0)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(state.selected_group.is_none(), "Tất cả thư mục")
-                                .clicked()
-                            {
-                                state.selected_group = None;
-                            }
-                            for g in &groups {
-                                let is_sel = state.selected_group.as_deref() == Some(g.as_str());
-                                if ui.selectable_label(is_sel, g).clicked() {
-                                    state.selected_group = Some(g.clone());
-                                }
-                            }
-                        });
+                    if let Some(chosen_idx) = fluent_pill_dropdown(
+                        ui,
+                        "fmp_lib_group_filter_dd",
+                        Some(Icon::Folder),
+                        cur_grp_lbl,
+                        152.0,
+                        28.0,
+                        &group_opts,
+                        Some(cur_grp_idx),
+                    ) {
+                        state.selected_group = if chosen_idx == 0 {
+                            None
+                        } else {
+                            groups.get(chosen_idx - 1).cloned()
+                        };
+                    }
                 }
 
-                // Sort selector
-                let sort_lbl = match state.sort {
-                    LibrarySort::NameAsc => "Tên A–Z",
-                    LibrarySort::FileSizeDesc => "Dung lượng",
-                    LibrarySort::DurationDesc => "Thời lượng",
-                    LibrarySort::DateAddedDesc => "Ngày thêm",
-                    LibrarySort::LastModifiedDesc => "Ngày sửa đổi",
-                    LibrarySort::RecentlyWatched => "Xem gần đây",
-                };
-                egui::ComboBox::from_id_salt("fmp_lib_sort_combo")
-                    .selected_text(format!("Sắp xếp: {sort_lbl}"))
-                    .width(154.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut state.sort, LibrarySort::NameAsc, "Tên A–Z");
-                        ui.selectable_value(
-                            &mut state.sort,
-                            LibrarySort::FileSizeDesc,
-                            "Dung lượng (lớn nhất)",
-                        );
-                        ui.selectable_value(
-                            &mut state.sort,
-                            LibrarySort::DurationDesc,
-                            "Thời lượng (dài nhất)",
-                        );
-                        ui.selectable_value(
-                            &mut state.sort,
-                            LibrarySort::DateAddedDesc,
-                            "Ngày thêm (mới nhất)",
-                        );
-                        ui.selectable_value(
-                            &mut state.sort,
-                            LibrarySort::LastModifiedDesc,
-                            "Ngày sửa đổi",
-                        );
-                        ui.selectable_value(
-                            &mut state.sort,
-                            LibrarySort::RecentlyWatched,
-                            "Xem gần đây",
-                        );
-                    });
+                // Sort pill selector
+                let sort_variants = [
+                    (LibrarySort::NameAsc, "Tên A–Z", "Tên A–Z"),
+                    (LibrarySort::FileSizeDesc, "Dung lượng", "Dung lượng (lớn nhất)"),
+                    (LibrarySort::DurationDesc, "Thời lượng", "Thời lượng (dài nhất)"),
+                    (LibrarySort::DateAddedDesc, "Ngày thêm", "Ngày thêm (mới nhất)"),
+                    (LibrarySort::LastModifiedDesc, "Ngày sửa đổi", "Ngày sửa đổi"),
+                    (LibrarySort::RecentlyWatched, "Xem gần đây", "Xem gần đây"),
+                ];
+                let cur_sort_idx = sort_variants
+                    .iter()
+                    .position(|(v, _, _)| *v == state.sort)
+                    .unwrap_or(0);
+                let sort_short = sort_variants[cur_sort_idx].1;
+                let sort_opts: Vec<String> = sort_variants
+                    .iter()
+                    .map(|(_, _, full)| (*full).to_string())
+                    .collect();
+                if let Some(chosen_sort) = fluent_pill_dropdown(
+                    ui,
+                    "fmp_lib_sort_dd",
+                    None,
+                    &format!("Sắp xếp: {sort_short}"),
+                    162.0,
+                    28.0,
+                    &sort_opts,
+                    Some(cur_sort_idx),
+                ) {
+                    if let Some((v, _, _)) = sort_variants.get(chosen_sort) {
+                        state.sort = *v;
+                    }
+                }
 
                 // Compact Advanced Filter Popover Button
                 let adv_count = state.active_advanced_filter_count();
@@ -1107,7 +1108,7 @@ pub fn render_library_home(
                     ui.label(
                         RichText::new("Nguồn:")
                             .size(FONT_META)
-                            .color(Color32::from_rgba_unmultiplied(210, 224, 246, 190)),
+                            .color(COLOR_TEXT_MUTED),
                     );
                     for folder in saved_folders {
                         let short_name = folder
@@ -1288,10 +1289,10 @@ pub fn render_library_home(
                                         cta,
                                         vec2(124.0, 30.0),
                                         IconButtonStyle {
-                                            fill: WHITE_CTA_BG,
-                                            hover_fill: WHITE_CTA_HOVER,
+                                            fill: COLOR_ACCENT,
+                                            hover_fill: COLOR_ACCENT_HOVER,
                                             stroke: Stroke::NONE,
-                                            fg: WHITE_CTA_FG,
+                                            fg: Color32::WHITE,
                                             font_px: 12.5,
                                             icon_px: 14.0,
                                             radius: 15,
@@ -1573,7 +1574,7 @@ fn rail_icon_btn(
     let fg = if active || resp.hovered() {
         Color32::WHITE
     } else {
-        Color32::from_rgba_unmultiplied(230, 240, 255, 210)
+        COLOR_TEXT_SECONDARY
     };
     icon.paint(ui, rect.center(), 17.0, fg);
     if highlight_dot {
@@ -1628,7 +1629,7 @@ fn glass_nav_tab(ui: &mut Ui, label: &str, active: bool) -> bool {
         if active || resp.hovered() {
             Color32::WHITE
         } else {
-            Color32::from_rgba_unmultiplied(226, 236, 252, 210)
+            COLOR_TEXT_SECONDARY
         },
     );
     resp.clicked()
@@ -1684,20 +1685,24 @@ fn view_mode_toggle_btn(ui: &mut Ui, icon: Icon, active: bool, tooltip: &str) ->
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let bg = if active {
-        WHITE_CTA_BG
+        COLOR_ACCENT
     } else if resp.hovered() {
         GLASS_PILL_ACTIVE
     } else {
         GLASS_PANEL_FILL
     };
-    let fg = if active { WHITE_CTA_FG } else { Color32::WHITE };
+    let fg = if active || resp.hovered() {
+        Color32::WHITE
+    } else {
+        COLOR_TEXT_SECONDARY
+    };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_MD), bg);
     if !active {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_MD),
-            Stroke::new(1.0_f32, GLASS_BORDER),
+            Stroke::new(0.75_f32, GLASS_BORDER),
             StrokeKind::Inside,
         );
     }
